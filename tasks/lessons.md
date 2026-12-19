@@ -1,0 +1,42 @@
+# Lessons Learned
+
+## Timing Trainer Project
+
+### Don't add detection complexity that breaks proven simple detection
+- The energy spike detection (for ANC headphones) seemed like a good idea but introduced a cascading chain of bugs: baseline bootstrap deadlock, phantom hits, 150ms timing offset, broken calibration
+- The re-arm condition went from simple OR (`peak < threshold || timeout`) to AND+OR (`(peak AND energy) || timeout`), making re-arm dependent on the ML timeout in practice
+- **Rule**: When adding a secondary detection pathway, make it purely additive — it should never make the existing pathway stricter or change its re-arm logic
+- **Rule**: If a simple workaround exists (mic selector), prefer it over complex signal processing changes
+
+### Always route audio through a master gain node
+- Without a master gain, scheduled Web Audio oscillators play even after "stop" because they're already in the audio scheduler
+- A master gain node at gain=0 instantly silences everything
+- **Rule**: Create a master gain node at audio init time and route ALL output through it
+
+### Test each detection change against the previous version's calibration
+- The 150ms offset was exactly the ML (max lockout) value — dead giveaway that re-arm was always hitting the timeout
+- **Rule**: After any detection logic change, run calibration and compare the offset value to the previous version. If it matches a hardcoded constant (ML, MR), the detection logic has a bug
+
+### Don't let monitoring loops mutate detection state
+- The mic meter (25ms interval) was calling `isHitDetected()` which updated `energyBaseline` — same shared state used by the 3ms hit detection loop
+- Two loops updating the same decaying average at different rates = unpredictable behavior
+- **Rule**: Monitoring/display loops should be read-only (getPeak only). Only the active detection loop should mutate state.
+
+### SVG elements need setAttribute for className
+- `element.className = 'value'` doesn't work on SVG elements because they use `SVGAnimatedString`
+- **Rule**: Always use `element.setAttribute('class', 'value')` for SVG elements
+
+### Don't add animations to precision-critical UI elements
+- User explicitly rejected a "pop" animation on hit marker dots — they want the dot to appear instantly with zero visual embellishment
+- For timing-sensitive feedback, any animation (even perceptual tricks) feels like latency or distraction
+- **Rule**: Hit dots, timing indicators, and detection feedback must be instant display:block/none. No transitions, no keyframes, no scale effects.
+
+### Solo project — skip PRs, push directly
+- This is a solo project. Don't create PRs — just commit and push to main directly.
+- **Rule**: When asked to commit/push, push straight to main. No branches, no PRs, no extra ceremony.
+
+### Absolute-level re-arm thresholds never fire in real rooms
+- The detector re-armed only when level fell below 30% of threshold (~3.6/128) — below a typical room noise floor, so re-arm always came from the timeout while the drum still rang, and it fired again (37 ghost hits for 44 real ones in simulation)
+- Amplitude alone can't separate a restrike from ringing; a new hit can even lower the level for a moment through phase cancellation
+- **Rule**: Trigger hits on a *rise* (attack/high-frequency energy, or level ×1.5 over a tracking floor), never on absolute level alone
+- **Rule**: Before claiming a detection change works, run it against synthetic ringing drums (snare + click-less kick, fast tempos, timer stalls) and count misses, doubles, and jitter against the previous version

@@ -725,9 +725,9 @@ var audioCtx = null, micStream = null, analyser = null, micData = null, masterGa
 var isPlaying = false, isInit = false, wakeLock = null, pendingGo = false;
 var bpm = 100, tsTop = 4, tsBot = 4, aMode = 's', latMs = 0, clickVol = 80;
 var measures = []; // array of arrays: [[{t,dur},...],...]
-var sens = 12, hitWin = 120, MR = 35, RA = 0.3, ML = 150; // min retrigger ms, re-arm fraction, max lockout ms
+var sens = 12, hitWin = 120, MR = 35, ML = 150; // min retrigger ms, max hold before re-arm ms
 var _effHitWin = 120; // hitWin scaled to current tempo — procHit reads this (set in startHitDet)
-var lastHit = 0, hitArmed = true, micPoll = null, micMeterI = null;
+var micPoll = null, micMeterI = null;
 var schedT = null, nextNote = 0, curSub = 0, sBeats = [], countOffTids = [], inCountOff = false;
 // LA (scheduling lookahead ms) must stay ABOVE the largest hit-match window:
 // an early hit can only match a beat that has already been scheduled into
@@ -751,7 +751,7 @@ var loopCount = 0; // pattern loop counter (file-scope so rebuildLoopLive/rebuil
 var npMi = -1, npNi = -1;
 // Calibration
 var cSt = 'idle', cClk = [], cHit = [], cSch = null, cMP = null;
-var cNxt = 0, cLH = 0, cArmed = true, cDet = 0, cBpm = 120;
+var cNxt = 0, cDet = 0, cBpm = 120;
 
 /* ═══════════════════════════════════════════
    MEASURE HELPERS
@@ -1130,12 +1130,11 @@ async function connectMic(deviceId) {
     if (hasLive) {
       if (micSrcNode) micSrcNode.disconnect();
       micSrcNode = audioCtx.createMediaStreamSource(micStream);
-      // fftSize 1024 = ~21ms of samples: deep enough that onset back-dating
-      // still finds the attack even when a poll tick lands late.
-      if (!analyser) { analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0; }
+      // fftSize 2048 = ~43ms of samples: the detector reads back into this
+      // buffer to time the attack, so it must survive a late poll tick.
+      if (!analyser) { analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0; }
       micSrcNode.connect(analyser);
-      micData = new Uint8Array(analyser.fftSize);
-      hitArmed = true;
+      micData = new Float32Array(analyser.fftSize);
       return;
     }
   }
@@ -1154,12 +1153,11 @@ async function connectMic(deviceId) {
   micSrcNode = audioCtx.createMediaStreamSource(micStream);
   if (!analyser) {
     analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 1024; // ~21ms window — see comment in the reuse path above
+    analyser.fftSize = 2048; // ~43ms window — see comment in the reuse path above
     analyser.smoothingTimeConstant = 0;
   }
   micSrcNode.connect(analyser);
-  micData = new Uint8Array(analyser.fftSize);
-  hitArmed = true;
+  micData = new Float32Array(analyser.fftSize);
 }
 
 async function populateMicList(skipConnect) {
@@ -1226,33 +1224,128 @@ function updateMicStatus() {
   }
 }
 
-// Single-pass scan of the analyser's time-domain buffer.
-// Returns overall peak plus the index of the first sample crossing `thresh`.
-// The onset index lets hit detection back-date the timestamp to when the
-// sound actually entered the buffer instead of when the poll noticed it —
-// that difference is 0–20ms of per-hit jitter (poll cadence + buffer depth),
-// which is enormous against the ±10ms "on time" target.
-function scanMic(thresh) {
-  if (!analyser || !micData) return null;
-  analyser.getByteTimeDomainData(micData);
-  var peak = 0, onset = -1;
-  for (var i = 0; i < micData.length; i++) {
-    var v = micData[i] - 128; if (v < 0) v = -v;
-    if (v > peak) peak = v;
-    if (onset < 0 && v > thresh) onset = i;
-  }
-  return { peak: peak, onset: onset };
-}
-
-// Back-date a poll timestamp to the onset sample's position in the buffer.
-function onsetTime(now, onsetIdx) {
-  var idx = onsetIdx >= 0 ? onsetIdx : micData.length - 1;
-  return now - (micData.length - idx) / audioCtx.sampleRate;
+// Mic levels are expressed on the 0–128 scale the threshold slider uses.
+function readMic() {
+  if (!analyser || !micData) return false;
+  analyser.getFloatTimeDomainData(micData);
+  return true;
 }
 
 function getPeak() {
-  var s = scanMic(Infinity);
-  return s ? s.peak : 0;
+  if (!readMic()) return 0;
+  var p = 0;
+  for (var i = 0; i < micData.length; i++) { var v = micData[i]; if (v < 0) v = -v; if (v > p) p = v; }
+  return Math.round(p * 128);
+}
+
+/* Transient detector shared by playback and calibration (they must measure
+   hits identically or the latency compensation stops canceling out).
+
+   Each poll looks only at the samples that arrived since the previous poll,
+   and measures two things:
+   - level: peak amplitude (0–128 scale), compared with the Thresh slider.
+   - attack: peak sample-to-sample change — a high-frequency measure. Every
+     strike starts with a broadband crack (stick, beater, palm); a drum's
+     ringing is low-frequency and carries almost none of it. Amplitude alone
+     can't tell a restrike from ringing — a new hit can even partly cancel
+     the old vibration and LOWER the level for a moment.
+   - Trigger: level above threshold AND a sharp rise (×RISE) over a slowly
+     tracking floor — in the attack measure, or (for soft low thuds with no
+     crack, like a foot tap) in the level itself. Ringing never rises, so it
+     can't re-trigger however long it lasts.
+   - Re-arm: once the hit has decayed to half its peak, or after the hold
+     timeout (harmless — triggering still needs a fresh rise).
+   - Timestamp: decided a few ms after the trigger, once the hit's peak is in
+     the buffer — the first sample reaching half of that peak. That is
+     loudness-independent, unlike a fixed-threshold crossing. */
+var RISE = 1.5;
+
+function makeHitDetector() {
+  return { armed: true, floorA: Infinity, floorL: Infinity, peakA: 0, peakL: 0,
+           lastHit: -1e9, lastPoll: 0, pending: null, level: 0 };
+}
+
+// Sample feature used for timing: 'a' = attack (sample-to-sample change), 'l' = level
+function _feat(mode, k) {
+  var v = mode === 'a' ? micData[k] - micData[k - 1] : micData[k];
+  return v < 0 ? -v : v;
+}
+
+// Returns the onset time (audio-clock seconds) of a completed hit, or null.
+function detPoll(d, thresh, lockoutMs, holdMs) {
+  var now = audioCtx.currentTime;
+  if (now === d.lastPoll || !readMic()) return null; // no new audio since last poll
+  var L = micData.length, sr = audioCtx.sampleRate;
+  var fresh = d.lastPoll ? Math.round((now - d.lastPoll) * sr) : 256;
+  if (fresh > L - 1) fresh = L - 1;
+  // Attack is read from the new samples only. Level is read over a trailing
+  // 12ms (longer than half a cycle of any drum's fundamental): over just a
+  // few ms a 60Hz kick's level flickers with the waveform's phase and looks
+  // like fresh rises.
+  var lw = Math.min(L - 1, Math.max(fresh, Math.round(0.012 * sr)));
+  var fl = 0, fa = 0;
+  for (var i = L - lw; i < L; i++) {
+    var v = micData[i]; if (v < 0) v = -v;
+    if (v > fl) fl = v;
+    if (i >= L - fresh) { var dv = micData[i] - micData[i - 1]; if (dv < 0) dv = -dv; if (dv > fa) fa = dv; }
+  }
+  d.level = fl * 128;
+  var prevPoll = d.lastPoll;
+  d.lastPoll = now;
+  var nowMs = now * 1000;
+
+  if (d.pending) {
+    var p = d.pending;
+    if (fa > p.peakA) p.peakA = fa;
+    if (fl > p.peakL) p.peakL = fl;
+    var cur = p.mode === 'a' ? fa : fl;
+    var rising = cur > p.peak;
+    if (rising) p.peak = cur;
+    // Finalize once past the peak, or 15ms after the trigger at the latest
+    if (rising && now - p.t0 < 0.015) return null;
+    d.pending = null;
+    d.peakA = p.peakA; d.peakL = p.peakL;
+    var i0 = Math.max(1, Math.round(L - (now - p.from) * sr));
+    var mx = 0, mxi = L - 1;
+    for (var j = i0; j < L; j++) { var a = _feat(p.mode, j); if (a > mx) { mx = a; mxi = j; } }
+    var half = mx * 0.5, on = mxi;
+    for (var k = Math.max(i0, mxi - Math.round(0.012 * sr)); k <= mxi; k++) {
+      if (_feat(p.mode, k) >= half) { on = k; break; }
+    }
+    return now - (L - on) / sr;
+  }
+
+  if (d.armed) {
+    // Floors follow down immediately and up slowly (~100ms), so sustained
+    // sound doesn't trigger but any real strike stands out
+    d.floorA = fa < d.floorA ? fa : d.floorA + (fa - d.floorA) * 0.05;
+    d.floorL = fl < d.floorL ? fl : d.floorL + (fl - d.floorL) * 0.05;
+    var byA = fa > d.floorA * RISE, byL = fl > d.floorL * RISE;
+    if (d.level > thresh && (byA || byL) && nowMs - d.lastHit > lockoutMs) {
+      d.lastHit = nowMs;
+      d.armed = false;
+      var mode = byA ? 'a' : 'l';
+      // The attack began after the previous (quiet) poll; 3ms margin
+      d.pending = { t0: now, mode: mode, peak: mode === 'a' ? fa : fl, peakA: fa, peakL: fl,
+                    from: (prevPoll || now - fresh / sr) - 0.003 };
+    }
+  } else if ((nowMs - d.lastHit > lockoutMs && (fa < d.peakA * 0.5 || fl < d.peakL * 0.5)) ||
+             nowMs - d.lastHit > holdMs) {
+    d.armed = true;
+    d.floorA = fa;
+    d.floorL = fl;
+  }
+  return null;
+}
+
+// Speaker mode: raise the threshold right after our own clicks so speaker
+// bleed into the mic isn't counted as a hit.
+function blankedSens(now, clicks) {
+  if (aMode !== 's') return sens;
+  for (var i = 0; i < clicks.length; i++) { // not sorted: pattern/grid/loop interleave
+    if (now >= clicks[i] && now <= clicks[i] + BLANK_AFTER / 1000) return sens * 2;
+  }
+  return sens;
 }
 
 var mfTO = null;
@@ -3127,7 +3220,7 @@ async function startMetro(skipCountoff) {
   if (!sched.length) return;
   isPlaying = true;
   if (!skipCountoff) { sessH = []; sessStart = Date.now(); sessBpm = bpm; clearMarkers(); clearResults(); }
-  sBeats = []; curSub = 0; lastHit = 0; hitArmed = true;
+  sBeats = []; curSub = 0;
   if (masterGain) { masterGain.gain.cancelScheduledValues(0); masterGain.gain.setValueAtTime(1, audioCtx.currentTime); }
   if ('wakeLock' in navigator) navigator.wakeLock.request('screen').then(function(l) {
     wakeLock = l;
@@ -3421,15 +3514,14 @@ function getMinNoteMs() {
 
 function startHitDet() {
   if (micPoll) clearInterval(micPoll);
-  hitArmed = true;
-  // Tempo-aware lockout: never exceed 80% of the shortest note interval
+  var det = makeHitDetector();
+  // Tempo-aware hold: never exceed 80% of the shortest note interval
   var noteInt = getMinNoteMs();
   var eML = Math.max(MR + 10, Math.min(ML, noteInt * 0.8));
-  var eRA = noteInt < 150 ? 0.5 : RA; // relax re-arm threshold at fast tempos
   // Multi-drum lockout prevents simultaneous hihat+snare from registering as two hits.
   // Must stay below the beat interval so fast-tempo consecutive hits still register —
   // 50% of the shortest note, capped at 50ms, floored at 20ms to survive typical noise.
-  var MULTI_DRUM_LOCKOUT = Math.max(20, Math.min(50, noteInt * 0.5));
+  var lockout = Math.max(MR, Math.max(20, Math.min(50, noteInt * 0.5)));
   // Hit-match window: never let it span half a beat, else a hit could be matched
   // to the wrong scheduled beat at fast tempos. Also cap below the scheduling
   // lookahead — beats further out than LA aren't in sBeats yet, so a wider
@@ -3444,32 +3536,13 @@ function startHitDet() {
         return;
       }
       var now = audioCtx.currentTime;
-      var nowMs = now * 1000;
-      // Speaker mode: EC handles most bleed, blanking catches residual
-      var eSens = sens;
-      if (aMode === 's' && clickBlank.length > 0) {
-        while (clickBlank.length && clickBlank[0] < now - 0.2) clickBlank.shift();
-        for (var bi = 0; bi < clickBlank.length; bi++) {
-          if (now >= clickBlank[bi] && now <= clickBlank[bi] + BLANK_AFTER / 1000) {
-            eSens = sens * 2; break;
-          }
-        }
-      }
-      var scan = scanMic(eSens);
-      if (!scan) return;
-      if (hitArmed) {
-        if (scan.peak > eSens && (nowMs - lastHit) > Math.max(MR, MULTI_DRUM_LOCKOUT)) {
-          lastHit = nowMs;
-          hitArmed = false;
-          // Back-date to the attack's actual position in the mic buffer —
-          // removes the poll-cadence jitter from the timestamp entirely.
-          procHit(onsetTime(now, scan.onset));
-        }
-      } else if (scan.peak < eSens * eRA || (nowMs - lastHit) > eML) {
-        hitArmed = true;
-      }
+      // Speaker mode: EC handles most bleed, blanking catches residual.
+      // clickBlank isn't sorted (pattern/grid/loop interleave), so filter.
+      if (clickBlank.length > 64) clickBlank = clickBlank.filter(function(t) { return t > now - 0.2; });
+      var t = detPoll(det, blankedSens(now, clickBlank), lockout, eML);
+      if (t !== null) procHit(t);
     } catch(e) { /* prevent polling loop from dying on transient errors */ }
-  }, 5);
+  }, 4);
 }
 
 function stopHitDet() { if (micPoll) { clearInterval(micPoll); micPoll = null; } }
@@ -3722,7 +3795,7 @@ async function startCalib() {
   // lands under the wrong mode key.
   await applyAutoRoute();
   if (masterGain) masterGain.gain.setValueAtTime(1, audioCtx.currentTime);
-  cSt = 'idle'; cClk = []; cHit = []; cLH = 0; cArmed = true;
+  cSt = 'idle'; cClk = []; cHit = [];
   if (cSch) { clearInterval(cSch); cSch = null; }
   if (cMP) { clearInterval(cMP); cMP = null; }
   document.getElementById('calOv').classList.add('show');
@@ -3756,7 +3829,7 @@ function beginCalib() {
   document.getElementById('calPre').style.display = 'none';
   document.getElementById('calRun').style.display = 'flex';
   document.getElementById('calProg').textContent = '0 hits \u2014 listening...';
-  cSt = 'listening'; cClk = []; cHit = []; cLH = 0; cArmed = true;
+  cSt = 'listening'; cClk = []; cHit = [];
   var bd = 60.0 / cBpm;
   cNxt = audioCtx.currentTime + 0.5;
 
@@ -3799,47 +3872,25 @@ function beginCalib() {
   }
   cSch = setInterval(sched, 20); sched();
 
+  var cDetector = makeHitDetector();
   cMP = setInterval(function() {
     if (cSt !== 'listening') return;
     var now = audioCtx.currentTime;
-    var nowMs = now * 1000;
-
-    // Speaker mode: EC + blanking during click windows (matches playback)
-    var eSens = sens;
-    if (aMode === 's' && cClk.length > 0) {
-      for (var ci2 = cClk.length - 1; ci2 >= Math.max(0, cClk.length - 4); ci2--) {
-        if (now >= cClk[ci2] && now <= cClk[ci2] + BLANK_AFTER / 1000) {
-          eSens = sens * 2; break;
-        }
-      }
+    // Same detector, thresholds and blanking as playback, so calibration and
+    // playback offsets are measured identically.
+    var t = detPoll(cDetector, blankedSens(now, cClk.slice(-4)), MR, ML);
+    document.getElementById('calMF').style.width = Math.min(100, (cDetector.level / 128) * 100) + '%';
+    if (cDetector.level > atPeakMax) atPeakMax = cDetector.level; // for auto-threshold
+    if (t !== null) {
+      cHit.push(t);
+      var cnt = cHit.length;
+      document.getElementById('calCnt').textContent = cnt;
+      document.getElementById('calProg').textContent = cnt + ' hits \u2014 tap End when done';
+      var vis = document.getElementById('calVis');
+      vis.classList.add('flash');
+      setTimeout(function() { vis.classList.remove('flash'); }, 120);
     }
-
-    var scan = scanMic(eSens);
-    if (!scan) return;
-    document.getElementById('calMF').style.width = Math.min(100, (scan.peak/128)*100) + '%';
-
-    // Track max peak for auto-threshold
-    if (scan.peak > atPeakMax) atPeakMax = scan.peak;
-
-    if (cArmed) {
-      if (scan.peak > eSens && (nowMs - cLH) > MR) {
-        cLH = nowMs;
-        cArmed = false;
-        // Same onset back-dating as live hit detection \u2014 the calibration
-        // offsets and playback offsets must be measured identically or the
-        // compensation stops canceling out.
-        cHit.push(onsetTime(now, scan.onset));
-        var cnt = cHit.length;
-        document.getElementById('calCnt').textContent = cnt;
-        document.getElementById('calProg').textContent = cnt + ' hits \u2014 tap End when done';
-        var vis = document.getElementById('calVis');
-        vis.classList.add('flash');
-        setTimeout(function() { vis.classList.remove('flash'); }, 120);
-      }
-    } else if (scan.peak < eSens * RA || (nowMs - cLH) > ML) {
-      cArmed = true;
-    }
-  }, 5);
+  }, 4);
 }
 
 function finishCalib() {
@@ -3905,7 +3956,7 @@ function retryCalib() {
   cSt = 'idle';
   if (cSch) { clearInterval(cSch); cSch = null; }
   if (cMP) { clearInterval(cMP); cMP = null; }
-  cClk = []; cHit = []; cLH = 0; cArmed = true;
+  cClk = []; cHit = [];
   document.getElementById('calRes').classList.remove('show');
   document.getElementById('calAct').style.display = 'none';
   document.getElementById('calRun').style.display = 'none';
