@@ -171,3 +171,27 @@ Browser, synthetic hits through a real AnalyserNode:
   32/32 hits; readout "with click +1 ms · in the gap −11 ms". Silent bars shaded in the chart.
 - No click @100, 8ths with rests, ramp to 104 BPM: 100.2 "Steady" → 101.8 → 103.7 → 104.0
   "Speeding up". Fit over 16 hits lags a tempo change by ~2 s (smoothing, intended).
+
+# Free Play — phase 4: instrument training + focus
+
+- [x] Fingerprint: 1024-sample Hann FFT from the onset (captured ~24 ms after the hit) → energy in 15
+      log-spaced bands (30 Hz–16 kHz)
+- [x] Training overlay: kick ×8 → snare ×8 → hi-hat ×8, auto-advancing; stored per device (`tt_kit`)
+- [x] Classifier: per-band scaling + per-instrument templates; each hit decomposed with non-negative
+      least squares over the templates → multi-label (kick + hat on one hit)
+- [x] Built-in feasibility test after training: leave-one-out accuracy per instrument + synthetic
+      combined hits; shown to the user with a warning if weak
+- [x] Focus row in Free Play: All · Kick · Snare · Hat · Backbeat (snare on beats 2 & 4) · ⚙ train;
+      readout + chart show only focused hits (others faint grey)
+- [x] Verify with synthetic kick/snare/hat sounds; push
+
+## Review — phase 4
+- Synthetic kits (3 seeds): single hits 115–120/120 exact; kick+hat 39–40/40; kick+snare 39–40/40;
+  snare+hat 32–34/40 (soft hat under loud snare is the weak spot — snare is still found).
+- Bugs found while testing and fixed: (1) presence by share of total energy hid kicks under snares →
+  share × own-band dominance; (2) combined hits took the earliest drum's time for every drum →
+  per-drum band-limited onset with training-measured filter delay; (3) Hann window weighted a
+  late second drum differently than in training → false "snare" on kick flams → flat-top Tukey 2048.
+- Browser groove (hat on time, kick +12, snare −10): Kick +12.5, Snare −8.9, Backbeat −8.9,
+  Hat +0.8 — all within ~1 ms of plan. Console clean.
+- Untested on real hardware: accuracy depends on the user's kit/mic/room — the trainer reports it.

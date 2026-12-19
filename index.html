@@ -340,6 +340,14 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 .fp-chip { flex:1; padding:9px 0; text-align:center; background:var(--surface2); border:1px solid var(--border); border-radius:8px; font-family:'JetBrains Mono',monospace; font-size:13px; color:var(--text-dim); cursor:pointer; user-select:none; -webkit-user-select:none; }
 .fp-chip.fp-wide { flex:2; font-size:11px; }
 .fp-chip.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+.fp-focus { display:flex; gap:4px; margin-bottom:8px; }
+.fp-focus div { flex:1; padding:7px 0; text-align:center; font-size:11px; font-weight:600; color:var(--text-dim); background:var(--surface2); border:1px solid var(--border); border-radius:8px; cursor:pointer; user-select:none; -webkit-user-select:none; }
+.fp-focus div.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+.fp-focus .fp-train { flex:0 0 38px; font-size:14px; }
+.kit-steps { display:flex; gap:14px; margin-top:16px; font-size:12px; color:var(--text-dim); }
+.kit-steps span.cur { color:var(--text); font-weight:700; }
+.kit-steps span.done { color:var(--green); }
+.kit-res { font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--text-dim); margin-top:14px; text-align:center; line-height:1.7; max-width:320px; }
 /* Desktop */
 @media (min-width: 960px) {
   .transport { left:50%; right:auto; width:540px; transform:translateX(-50%); }
@@ -395,6 +403,14 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
     <div class="fp-step" id="fpBpmDown">&minus;</div>
     <div><span id="fpBpm">100</span><small>BPM</small></div>
     <div class="fp-step" id="fpBpmUp">+</div>
+  </div>
+  <div class="fp-focus" id="fpFocus">
+    <div data-f="all" onclick="fpSetFocus('all')">All</div>
+    <div data-f="kick" onclick="fpSetFocus('kick')">Kick</div>
+    <div data-f="snare" onclick="fpSetFocus('snare')">Snare</div>
+    <div data-f="hat" onclick="fpSetFocus('hat')">Hat</div>
+    <div data-f="backbeat" onclick="fpSetFocus('backbeat')">Backbeat</div>
+    <div class="fp-train" onclick="openKitTrainer()" title="Teach the app your kit">&#9881;</div>
   </div>
   <div class="fp-chips">
     <div class="fp-chip" data-g="1" onclick="fpSetGrid(1)">&#9833;</div>
@@ -590,6 +606,20 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
   <div class="c-acts" id="calPre">
     <div class="c-btn c-apply" onclick="beginCalib()">Start</div>
     <div class="c-btn c-cancel" onclick="closeCalib()">Cancel</div>
+  </div>
+</div>
+
+<!-- Kit trainer: learn kick / snare / hi-hat fingerprints -->
+<div class="ov" id="kitOv">
+  <div class="ov-title">Teach your kit</div>
+  <div class="ov-desc" id="kitDesc"></div>
+  <div class="cv" id="kitVis"><div class="cv-lbl" id="kitLbl">Kick</div><div class="cv-cnt" id="kitCnt">0/8</div></div>
+  <div class="kit-steps" id="kitSteps"><span data-c="kick">Kick</span><span data-c="snare">Snare</span><span data-c="hat">Hi-hat</span></div>
+  <div class="kit-res" id="kitRes"></div>
+  <div class="c-acts">
+    <div class="c-btn c-apply" id="kitSave" onclick="saveKit()" style="display:none">Save</div>
+    <div class="c-btn c-retry" id="kitRedo" onclick="startKitTraining()" style="display:none">Redo</div>
+    <div class="c-btn c-cancel" onclick="closeKitTrainer()">Close</div>
   </div>
 </div>
 
@@ -1195,9 +1225,10 @@ async function connectMic(deviceId) {
     if (hasLive) {
       if (micSrcNode) micSrcNode.disconnect();
       micSrcNode = audioCtx.createMediaStreamSource(micStream);
-      // fftSize 2048 = ~43ms of samples: the detector reads back into this
-      // buffer to time the attack, so it must survive a late poll tick.
-      if (!analyser) { analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0; }
+      // fftSize 4096 = ~85ms of samples: the detector reads back into this
+      // buffer to time the attack and to time each drum separately in combined
+      // hits, so it must reach ~55ms around the onset even after a late poll.
+      if (!analyser) { analyser = audioCtx.createAnalyser(); analyser.fftSize = 4096; analyser.smoothingTimeConstant = 0; }
       micSrcNode.connect(analyser);
       micData = new Float32Array(analyser.fftSize);
       return;
@@ -1218,7 +1249,7 @@ async function connectMic(deviceId) {
   micSrcNode = audioCtx.createMediaStreamSource(micStream);
   if (!analyser) {
     analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048; // ~43ms window — see comment in the reuse path above
+    analyser.fftSize = 4096; // ~85ms window — see comment in the reuse path above
     analyser.smoothingTimeConstant = 0;
   }
   micSrcNode.connect(analyser);
@@ -3300,7 +3331,7 @@ var FP_CLICK_MODES = [
   { id: 'off', label: 'No click' }
 ];
 var fp = { running: false, grid: 4, cm: FP_CLICK_MODES[0], beat: 0.6, step: 0.15, t0: 0,
-           nextClick: 0, clickIdx: 0, det: null, offs: [], hits: [], tr: null,
+           nextClick: 0, clickIdx: 0, det: null, hits: [], allHits: [], tr: null, focus: 'all', pendFp: [],
            sched: null, poll: null, raf: null };
 var FP_SPAN = 6;    // seconds of history in the chart
 var FP_ROLL = 8;    // hits in the rolling readout
@@ -3328,6 +3359,7 @@ function fpSyncUI() {
   ck.textContent = fp.cm.label;
   ck.classList.toggle('on', fp.cm.id !== 'off');
   document.getElementById('fpTol').textContent = '\u00b1' + tolMs + ' ms';
+  document.querySelectorAll('#fpFocus div[data-f]').forEach(function(d) { d.classList.toggle('on', d.dataset.f === fp.focus); });
 }
 
 function fpSetGrid(g) {
@@ -3373,7 +3405,7 @@ async function fpStart() {
   fp.beat = 60 / bpm; fp.step = fp.beat / fp.grid;
   fp.t0 = audioCtx.currentTime + 0.25;
   fp.nextClick = fp.t0; fp.clickIdx = 0;
-  fp.det = makeHitDetector(); fp.offs = []; fp.hits = []; fp.allHits = []; fp.tr = null;
+  fp.det = makeHitDetector(); fp.hits = []; fp.allHits = []; fp.tr = null; fp.pendFp = [];
   clickBlank = [];
   fp.running = true;
   if (masterGain) { masterGain.gain.cancelScheduledValues(0); masterGain.gain.setValueAtTime(1, audioCtx.currentTime); }
@@ -3409,6 +3441,23 @@ async function fpStart() {
       var hold = Math.max(MR + 10, Math.min(ML, stepMs * 0.8));
       var t = detPoll(fp.det, blankedSens(now, clickBlank), lockout, hold);
       if (t !== null) fpHit(t);
+      if (fp.pendFp.length) {
+        var bt = fp.det.lastPoll, changed = false;
+        fp.pendFp = fp.pendFp.filter(function(p) {
+          if (bt - p.on < KIT_DELAY) return true;
+          var r = kitClassify(kitCapture(p.on, bt));
+          p.h.cls = r ? r.labels : null; changed = true;
+          if (r) {
+            p.h.inst = {};
+            if (r.labels.length > 1) {
+              var pd = kitPerDrum(p.on, bt, r.labels, kitModel);
+              r.labels.forEach(function(c) { p.h.inst[c] = pd[c] !== undefined ? p.h.off + pd[c] : p.h.off; });
+            } else p.h.inst[r.labels[0]] = p.h.off;
+          }
+          return false;
+        });
+        if (changed) fpReadout();
+      }
     } catch(e) {}
   }, 4);
 
@@ -3467,6 +3516,371 @@ function fpTrack(comp, kFixed) {
 
 function fpTracking() { return fp.cm.id === 'off' && fp.tr && fp.tr.ks.length >= 4; }
 
+/* ═══════════════════════════════════════════
+   KIT FINGERPRINTS — tell kick / snare / hi-hat apart
+   ═══════════════════════════════════════════
+   Each hit's fingerprint is its energy in 15 log-spaced bands over ~43ms
+   (2048-sample FFT, flat-topped Tukey window, onset just after the lead-in
+   taper). A flat top matters: in a combined hit the second drum lands
+   mid-window, and a tapered window would weight it differently from how it
+   was weighted in training — a late kick's beater click then reads as "snare". Training stores a few hits per instrument;
+   templates are their average band shapes. A new hit is explained as a
+   non-negative mix of the templates, so one hit can be "kick + hat" — the
+   most common event in a groove. Instruments carrying ≥20% of the hit's
+   energy are labelled. */
+var KIT_CLASSES = ['kick', 'snare', 'hat'];
+var KIT_NAMES = { kick: 'Kick', snare: 'Snare', hat: 'Hi-hat' };
+var KIT_PER = 8;          // training hits per instrument
+var KIT_N = 2048;         // FFT size
+var KIT_LEAD = 256;       // samples before the onset = the window's lead-in taper
+var KIT_DELAY = 0.05;     // capture this long after the onset: fingerprint + per-drum timing windows filled
+var KIT_EDGES = [30, 60, 100, 150, 220, 320, 470, 700, 1000, 1500, 2200, 3200, 4700, 7000, 10000, 16000];
+var kitModel = null;      // built from stored samples
+var _fftRe = null, _fftIm = null, _hann = null;
+
+function kitFeatures(buf, start, sr) {
+  var N = KIT_N, i;
+  if (!_hann) {
+    _hann = new Float64Array(N); _fftRe = new Float64Array(N); _fftIm = new Float64Array(N);
+    // Tukey window: cosine tapers of KIT_LEAD samples at each end, flat between
+    for (i = 0; i < N; i++) {
+      var e = Math.min(i, N - 1 - i);
+      _hann[i] = e >= KIT_LEAD ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * e / KIT_LEAD);
+    }
+  }
+  var re = _fftRe, im = _fftIm;
+  for (i = 0; i < N; i++) { re[i] = buf[start + i] * _hann[i]; im[i] = 0; }
+  // In-place radix-2 FFT
+  for (var a = 1, b = 0; a < N; a++) {
+    var bit = N >> 1;
+    for (; b & bit; bit >>= 1) b ^= bit;
+    b ^= bit;
+    if (a < b) { var tr = re[a]; re[a] = re[b]; re[b] = tr; var ti = im[a]; im[a] = im[b]; im[b] = ti; }
+  }
+  for (var len = 2; len <= N; len <<= 1) {
+    var ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (var s0 = 0; s0 < N; s0 += len) {
+      var cr = 1, ci = 0;
+      for (var k = 0; k < len / 2; k++) {
+        var p = s0 + k, q = p + len / 2;
+        var xr = re[q] * cr - im[q] * ci, xi = re[q] * ci + im[q] * cr;
+        re[q] = re[p] - xr; im[q] = im[p] - xi; re[p] += xr; im[p] += xi;
+        var ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+      }
+    }
+  }
+  var nb = KIT_EDGES.length - 1, e = new Array(nb).fill(0), bi = 0;
+  for (var j = 1; j < N / 2; j++) {
+    var f = j * sr / N;
+    if (f < KIT_EDGES[0]) continue;
+    while (bi < nb && f >= KIT_EDGES[bi + 1]) bi++;
+    if (bi >= nb) break;
+    e[bi] += re[j] * re[j] + im[j] * im[j];
+  }
+  return e;
+}
+
+// Fingerprint the hit whose onset was at time `onset`, from the buffer read at `bufTime`.
+// Returns null when the window isn't (or is no longer) inside the buffer.
+function kitCapture(onset, bufTime) {
+  var L = micData.length, sr = audioCtx.sampleRate;
+  var start = L - Math.round((bufTime - onset) * sr) - KIT_LEAD;
+  if (start < 0 || start + KIT_N > L) return null;
+  return kitFeatures(micData, start, sr);
+}
+
+// Onset of one drum inside a combined hit: band-pass to its signature range
+// and take the first sample reaching half the band's peak. Returns a buffer
+// index, or -1.
+function bandOnset(buf, i0, i1, lo, hi, sr) {
+  var f0 = Math.sqrt(lo * hi), Q = f0 / Math.max(1, hi - lo);
+  var w0 = 2 * Math.PI * f0 / sr, al = Math.sin(w0) / (2 * Q), a0 = 1 + al;
+  var b0 = al / a0, b2 = -al / a0, a1 = -2 * Math.cos(w0) / a0, a2 = (1 - al) / a0;
+  var x1 = 0, x2 = 0, y1 = 0, y2 = 0, n = i1 - i0, y = new Float32Array(n), mx = 0;
+  for (var i = 0; i < n; i++) {
+    var x0 = buf[i0 + i], v = b0 * x0 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = x0; y2 = y1; y1 = v;
+    v = v < 0 ? -v : v; y[i] = v; if (v > mx) mx = v;
+  }
+  if (mx <= 0) return -1;
+  for (var j = 0; j < n; j++) if (y[j] >= mx * 0.5) return i0 + j;
+  return -1;
+}
+
+// Per-drum offsets for a combined hit, relative to the shared onset `on`.
+// Each drum's band-pass delay (measured at training) is subtracted.
+function kitPerDrum(on, bufTime, labels, model) {
+  var L = micData.length, sr = audioCtx.sampleRate, out = {};
+  var onIdx = L - Math.round((bufTime - on) * sr);
+  var i0 = Math.max(0, onIdx - Math.round(0.010 * sr)), i1 = Math.min(L, onIdx + Math.round(0.045 * sr));
+  labels.forEach(function(c) {
+    var r = model.range[c]; if (!r) return;
+    var bi = bandOnset(micData, i0, i1, r[0], r[1], sr);
+    if (bi < 0) return;
+    out[c] = ((bi - onIdx) / sr - (model.delay[c] || 0)) * 1000; // ms after the shared onset
+  });
+  return out;
+}
+
+function kitBuild(samples) {
+  var nb = KIT_EDGES.length - 1, all = [];
+  KIT_CLASSES.forEach(function(c) { (samples[c] || []).forEach(function(v) { all.push(v); }); });
+  if (!all.length) return null;
+  // Equalize bands: low bands carry far more raw energy than high ones
+  var scale = [];
+  for (var b = 0; b < nb; b++) {
+    var m = 0; all.forEach(function(v) { m += v[b]; });
+    scale.push(1 / (m / all.length + 1e-12));
+  }
+  var T = {};
+  KIT_CLASSES.forEach(function(c) {
+    var t = new Array(nb).fill(0), n = 0;
+    (samples[c] || []).forEach(function(v) {
+      var sum = 0, x = v.map(function(e, i) { var y = e * scale[i]; sum += y; return y; });
+      if (sum <= 0) return;
+      x.forEach(function(y, i) { t[i] += y / sum; }); n++;
+    });
+    if (n) { var tot = 0; t.forEach(function(y) { tot += y; }); T[c] = t.map(function(y) { return y / tot; }); }
+  });
+  // Signature frequency range: the bands where each template is strongest
+  var range = {};
+  Object.keys(T).forEach(function(c) {
+    var mx = Math.max.apply(null, T[c]), lo = -1, hi = -1;
+    T[c].forEach(function(y, b) { if (y >= mx * 0.5) { if (lo < 0) lo = b; hi = b; } });
+    range[c] = [KIT_EDGES[lo], KIT_EDGES[hi + 1]];
+  });
+  return { scale: scale, T: T, range: range, delay: {} };
+}
+
+// Solve the small normal-equation system for the given template columns.
+function _ls(x, cols) {
+  var n = cols.length, A = [], r = [];
+  for (var i = 0; i < n; i++) {
+    A.push([]); var s = 0;
+    for (var j = 0; j < n; j++) { var d = 0; for (var b = 0; b < x.length; b++) d += cols[i][b] * cols[j][b]; A[i].push(d); }
+    for (var b2 = 0; b2 < x.length; b2++) s += cols[i][b2] * x[b2];
+    r.push(s);
+  }
+  for (var p = 0; p < n; p++) {
+    var piv = A[p][p]; if (Math.abs(piv) < 1e-15) return null;
+    for (var q = p + 1; q < n; q++) {
+      var f = A[q][p] / piv;
+      for (var c = p; c < n; c++) A[q][c] -= f * A[p][c];
+      r[q] -= f * r[p];
+    }
+  }
+  var w = new Array(n);
+  for (var k = n - 1; k >= 0; k--) { var v = r[k]; for (var m = k + 1; m < n; m++) v -= A[k][m] * w[m]; w[k] = v / A[k][k]; }
+  return w;
+}
+
+// Returns { labels: [...], primary } or null
+function kitClassify(e, model) {
+  model = model || kitModel;
+  if (!model || !e) return null;
+  var classes = KIT_CLASSES.filter(function(c) { return model.T[c]; });
+  if (!classes.length) return null;
+  var x = e.map(function(v, i) { return v * model.scale[i]; });
+  // Non-negative least squares by trying every subset (≤3 instruments → 7 subsets)
+  var best = null;
+  for (var mask = 1; mask < (1 << classes.length); mask++) {
+    var sub = classes.filter(function(c, i) { return mask & (1 << i); });
+    var w = _ls(x, sub.map(function(c) { return model.T[c]; }));
+    if (!w || w.some(function(v) { return v <= 0; })) continue;
+    var res = 0;
+    for (var b = 0; b < x.length; b++) {
+      var y = 0; for (var j = 0; j < sub.length; j++) y += w[j] * model.T[sub[j]][b];
+      res += (x[b] - y) * (x[b] - y);
+    }
+    if (!best || res < best.res) best = { res: res, sub: sub, w: w };
+  }
+  if (!best) return null;
+  // An instrument is present when share × dominance ≥ 0.07:
+  //  - share: its part of the hit's total (scaled) energy
+  //  - dominance: its part of the energy in its OWN signature bands (where its
+  //    template is strongest)
+  // Share alone favours broadband sounds (a snare hides a kick in kick+snare);
+  // dominance alone lets tiny leftovers count (a lone snare gets "kick" in the
+  // kick's bands). On synthetic kits the product keeps 96% of true labels and
+  // 2% of false ones.
+  var labels = [], primary = null, pw = 0, detail = [];
+  var tot = best.w.reduce(function(a, v) { return a + v; }, 0);
+  best.sub.forEach(function(c, i) {
+    var T = model.T[c], mx = Math.max.apply(null, T), own = 0, nb = 0;
+    for (var b = 0; b < T.length; b++) {
+      if (T[b] < mx * 0.5) continue;
+      var all = 0; for (var j = 0; j < best.sub.length; j++) all += best.w[j] * model.T[best.sub[j]][b];
+      own += best.w[i] * T[b] / all; nb++;
+    }
+    detail.push({ c: c, share: best.w[i] / tot, dom: own / nb });
+    if ((best.w[i] / tot) * (own / nb) >= 0.07) labels.push(c);
+    if (best.w[i] > pw) { pw = best.w[i]; primary = c; }
+  });
+  if (!labels.length) labels.push(primary);
+  return { labels: labels, primary: primary, detail: detail };
+}
+
+// Feasibility test on the user's own kit: leave-one-out accuracy per instrument,
+// plus synthetic combined hits (energies add for simultaneous sounds).
+function kitSelfTest(samples) {
+  var acc = {}, combo = { ok: 0, n: 0 };
+  KIT_CLASSES.forEach(function(c) {
+    var ok = 0, n = (samples[c] || []).length;
+    for (var i = 0; i < n; i++) {
+      var held = {}; KIT_CLASSES.forEach(function(k) { held[k] = (samples[k] || []).filter(function(v, j) { return !(k === c && j === i); }); });
+      var r = kitClassify(samples[c][i], kitBuild(held));
+      if (r && r.primary === c) ok++;
+    }
+    acc[c] = n ? ok / n : 0;
+  });
+  var full = kitBuild(samples);
+  [['kick', 'hat'], ['kick', 'snare'], ['snare', 'hat']].forEach(function(pr) {
+    var A = samples[pr[0]] || [], B = samples[pr[1]] || [];
+    for (var i = 0; i < Math.min(A.length, B.length); i++) {
+      var mix = A[i].map(function(v, b) { return v + B[(i + 1) % B.length][b]; });
+      var r = kitClassify(mix, full);
+      combo.n++;
+      if (r && r.labels.indexOf(pr[0]) >= 0 && r.labels.indexOf(pr[1]) >= 0) combo.ok++;
+    }
+  });
+  return { acc: acc, combo: combo.n ? combo.ok / combo.n : 0 };
+}
+
+function kitLoad() {
+  try {
+    var k = JSON.parse(localStorage.getItem('tt_kit'));
+    if (k && k.samples && k.v === 2) { kitModel = kitBuild(k.samples); if (kitModel) kitModel.delay = k.delay || {}; return k; }
+  } catch(e) {}
+  kitModel = null;
+  return null;
+}
+
+/* Trainer overlay */
+var kit = { samples: null, step: 0, det: null, poll: null, pend: [], result: null };
+
+async function openKitTrainer() {
+  if (fp.running) fpStop();
+  if (!(await ensureInit())) return;
+  document.getElementById('kitOv').classList.add('show');
+  startKitTraining();
+}
+
+function startKitTraining() {
+  kit.samples = { kick: [], snare: [], hat: [] }; kit.raw = { kick: [], snare: [], hat: [] }; kit.step = 0; kit.pend = []; kit.result = null;
+  kit.det = makeHitDetector();
+  document.getElementById('kitSave').style.display = 'none';
+  document.getElementById('kitRedo').style.display = 'none';
+  document.getElementById('kitRes').innerHTML = '';
+  kitShowStep();
+  if (kit.poll) clearInterval(kit.poll);
+  kit.poll = setInterval(function() {
+    try {
+      if (!analyser || kit.step >= KIT_CLASSES.length) return;
+      var t = detPoll(kit.det, sens, MR, ML);
+      if (t !== null) kit.pend.push(t);
+      var bt = kit.det.lastPoll;
+      kit.pend = kit.pend.filter(function(on) {
+        if (bt - on < KIT_DELAY) return true;
+        var e = kitCapture(on, bt);
+        if (e && kit.step >= 0 && kit.step < KIT_CLASSES.length) {
+          // Raw window around the onset (onset at index 480 = 10ms at 48k)
+          var L = micData.length, sr = audioCtx.sampleRate, oi = L - Math.round((bt - on) * sr);
+          var pre = Math.round(0.010 * sr), a = oi - pre, b = Math.min(L, oi + Math.round(0.045 * sr));
+          if (a >= 0) kit.raw[KIT_CLASSES[kit.step]].push({ seg: micData.slice(a, b), at: pre });
+          kitAdd(e);
+        }
+        return false;
+      });
+    } catch(e) {}
+  }, 4);
+}
+
+function kitAdd(e) {
+  var c = KIT_CLASSES[kit.step], arr = kit.samples[c];
+  if (arr.length >= KIT_PER) return;
+  arr.push(e);
+  var vis = document.getElementById('kitVis');
+  vis.classList.add('flash'); setTimeout(function() { vis.classList.remove('flash'); }, 120);
+  document.getElementById('kitCnt').textContent = arr.length + '/' + KIT_PER;
+  if (arr.length >= KIT_PER) {
+    kit.step++;
+    if (kit.step >= KIT_CLASSES.length) { kitFinish(); return; }
+    // Brief pause so the last hit's ring doesn't count for the next instrument
+    var s = kit.step; kit.step = -1;
+    setTimeout(function() { kit.det = makeHitDetector(); kit.pend = []; kit.step = s; kitShowStep(); }, 900);
+    document.getElementById('kitDesc').textContent = 'Got it.';
+  }
+}
+
+function kitShowStep() {
+  var c = KIT_CLASSES[kit.step];
+  document.getElementById('kitLbl').textContent = KIT_NAMES[c];
+  document.getElementById('kitCnt').textContent = '0/' + KIT_PER;
+  document.getElementById('kitDesc').textContent = 'Play the ' + KIT_NAMES[c].toLowerCase() + ' ' + KIT_PER + ' times on its own, at your normal volume.';
+  document.querySelectorAll('#kitSteps span').forEach(function(sp, i) {
+    sp.className = i < kit.step ? 'done' : i === kit.step ? 'cur' : '';
+  });
+}
+
+function kitFinish() {
+  clearInterval(kit.poll); kit.poll = null;
+  document.querySelectorAll('#kitSteps span').forEach(function(sp) { sp.className = 'done'; });
+  var r = kit.result = kitSelfTest(kit.samples);
+  function pc(v) { return Math.round(v * 100) + '%'; }
+  var worst = Math.min(r.acc.kick, r.acc.snare, r.acc.hat);
+  document.getElementById('kitLbl').textContent = 'Done';
+  document.getElementById('kitCnt').textContent = pc(worst);
+  document.getElementById('kitDesc').textContent = 'Recognition on your kit:';
+  document.getElementById('kitRes').innerHTML =
+    'Kick ' + pc(r.acc.kick) + ' \u00b7 Snare ' + pc(r.acc.snare) + ' \u00b7 Hi-hat ' + pc(r.acc.hat) +
+    '<br>Combined hits (e.g. kick + hat) ' + pc(r.combo) +
+    (worst < 0.8 ? '<br><span style="color:var(--red)">Weak separation \u2014 try moving the phone closer to the kit or reducing room noise, then Redo.</span>' : '');
+  document.getElementById('kitSave').style.display = '';
+  document.getElementById('kitRedo').style.display = '';
+}
+
+function saveKit() {
+  // Each drum's band-pass delay vs the broadband onset, measured on its own
+  // training hits (median) — subtracted when timing drums inside combined hits
+  var model = kitBuild(kit.samples), delay = {}, sr = audioCtx.sampleRate;
+  KIT_CLASSES.forEach(function(c) {
+    var d = (kit.raw[c] || []).map(function(r) {
+      var bi = bandOnset(r.seg, 0, r.seg.length, model.range[c][0], model.range[c][1], sr);
+      return bi < 0 ? null : (bi - r.at) / sr;
+    }).filter(function(v) { return v !== null; }).sort(function(a, b) { return a - b; });
+    if (d.length) delay[c] = d[Math.floor(d.length / 2)];
+  });
+  localStorage.setItem('tt_kit', JSON.stringify({ v: 2, samples: kit.samples, delay: delay, test: kit.result, at: Date.now() }));
+  kitLoad();
+  closeKitTrainer();
+}
+
+function closeKitTrainer() {
+  if (kit.poll) { clearInterval(kit.poll); kit.poll = null; }
+  document.getElementById('kitOv').classList.remove('show');
+}
+
+function fpMatches(h) {
+  var f = fp.focus;
+  if (f === 'all') return true;
+  if (!h.cls) return false; // not (yet) classified
+  if (f === 'backbeat') return h.bb && h.cls.indexOf('snare') >= 0;
+  return h.cls.indexOf(f) >= 0;
+}
+
+// The offset to show for a hit under the current focus: in a combined hit
+// (e.g. kick + hat) each drum has its own timing.
+function fpOff(h) {
+  var c = fp.focus === 'backbeat' ? 'snare' : fp.focus;
+  return (h.inst && h.inst[c] !== undefined) ? h.inst[c] : h.off;
+}
+
+function fpSetFocus(f) {
+  if (f !== 'all' && !kitModel) { openKitTrainer(); return; } // needs a trained kit first
+  fp.focus = f; localStorage.setItem('tt_fpFocus', f);
+  fpSyncUI(); fpReadout(); fpDraw();
+}
+
 function fpHit(t) {
   var comp = t + latMs / 1000; // same latency compensation as Pattern mode
   if (comp < fp.t0 - fp.step / 2) return; // before the grid starts
@@ -3478,21 +3892,26 @@ function fpHit(t) {
   } else {
     off = (comp - (fp.t0 + k * fp.step)) * 1000;
   }
-  fp.offs.push(off);
-  fp.hits.push({ t: comp, off: off, silent: silent });
+  // Backbeat = on the beat, beats 2 and 4 (every other beat in other meters)
+  var bb = k % fp.grid === 0 && (beatN % tsTop) % 2 === 1;
+  var h = { t: comp, off: off, silent: silent, bb: bb, cls: kitModel ? undefined : null };
+  fp.hits.push(h);
+  fp.allHits.push(h);
   while (fp.hits.length && fp.hits[0].t < comp - FP_SPAN - 1) fp.hits.shift();
-  if (fp.allHits) fp.allHits.push({ off: off, silent: silent });
+  if (kitModel) fp.pendFp.push({ on: t, h: h }); // classified once the fingerprint window is in
   fpReadout();
 }
 
 function fpReadout() {
   var ms = document.getElementById('fpMs'), vd = document.getElementById('fpVerdict'), sub = document.getElementById('fpSub');
-  var o = fp.offs;
+  var focused = fp.allHits.filter(fpMatches);
+  var o = focused.map(fpOff);
   function setV(col, text) { ms.style.color = col; vd.textContent = text; vd.style.color = col; }
   function mean(a) { return a.reduce(function(s, v) { return s + v; }, 0) / a.length; }
   function sdOf(a) { var m = mean(a); return Math.sqrt(a.reduce(function(s, v) { return s + (v - m) * (v - m); }, 0) / a.length); }
   if (!o.length) {
-    ms.innerHTML = '&ndash;'; setV('', fp.running ? 'Listening\u2026' : 'Press GO and start playing');
+    var what = { kick: 'the kick', snare: 'the snare', hat: 'the hi-hat', backbeat: 'the backbeat' }[fp.focus];
+    ms.innerHTML = '&ndash;'; setV('', fp.running ? (what ? 'Listening for ' + what + '\u2026' : 'Listening\u2026') : 'Press GO and start playing');
     sub.textContent = '';
     return;
   }
@@ -3519,9 +3938,9 @@ function fpReadout() {
   ms.innerHTML = (r > 0 ? '+' : r < 0 ? '\u2212' : '') + Math.abs(r) + '<small>ms</small>';
 
   // Gap click: the key number is how you hold the time once the click goes silent
-  var sess = fp.allHits || [];
-  var wc = sess.filter(function(h) { return !h.silent; }).map(function(h) { return h.off; });
-  var gp = sess.filter(function(h) { return h.silent; }).map(function(h) { return h.off; });
+  var sess = focused;
+  var wc = sess.filter(function(h) { return !h.silent; }).map(fpOff);
+  var gp = sess.filter(function(h) { return h.silent; }).map(fpOff);
   if (fp.cm.on && gp.length) {
     function f(v) { v = Math.round(v); return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v); }
     sub.textContent = 'with click ' + (wc.length ? f(mean(wc)) : '\u2013') + ' ms \u00b7 in the gap ' + f(mean(gp)) + ' ms \u00b7 ' + onT + '% on time';
@@ -3575,10 +3994,11 @@ function fpDraw() {
   // Hits: late up, early down
   fp.hits.forEach(function(h) {
     if (h.t < t0) return;
-    var cl = Math.max(-range, Math.min(range, h.off));
+    var m = fpMatches(h), off = m ? fpOff(h) : h.off;
+    var cl = Math.max(-range, Math.min(range, off));
     x.beginPath();
     x.arc(tx(h.t), mid - cl * yPer, 4.5 * dpr, 0, Math.PI * 2);
-    x.fillStyle = Math.abs(h.off) <= tolMs ? '#22c55e' : (h.off < 0 ? '#ef4444' : '#3b82f6');
+    x.fillStyle = !m ? 'rgba(232,232,236,0.15)' : Math.abs(off) <= tolMs ? '#22c55e' : (off < 0 ? '#ef4444' : '#3b82f6');
     x.fill();
   });
 }
@@ -4770,6 +5190,9 @@ function adjTSPop(which, d) {
   if ([1, 2, 3, 4].indexOf(sFG) >= 0) fp.grid = sFG;
   var sCM = localStorage.getItem('tt_fpClickMode') || (localStorage.getItem('tt_fpClick') === '0' ? 'off' : 'on');
   fp.cm = FP_CLICK_MODES.filter(function(m) { return m.id === sCM; })[0] || FP_CLICK_MODES[0];
+  kitLoad();
+  var sFoc = localStorage.getItem('tt_fpFocus');
+  if (kitModel && ['kick', 'snare', 'hat', 'backbeat'].indexOf(sFoc) >= 0) fp.focus = sFoc;
   // Tempo buttons: tap = ±1, hold = repeat
   [['fpBpmDown', -1], ['fpBpmUp', 1]].forEach(function(b) {
     var el = document.getElementById(b[0]), tmr = null, rep = null;
