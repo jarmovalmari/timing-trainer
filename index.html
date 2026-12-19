@@ -296,6 +296,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 .grid-sub-pills { display:flex; gap:4px; flex:1; }
 .grid-pill { font-size:12px; padding:3px 8px; background:var(--surface2); border:1px solid var(--border); border-radius:6px; color:var(--text-dim); cursor:pointer; font-family:'JetBrains Mono',monospace; text-align:center; }
 .grid-pill.active { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+#tolLevels .grid-pill { flex:1; font-size:11px; padding:6px 2px; }
 .snd-tiles { display:flex; gap:6px; margin-bottom:10px; }
 .snd-tile { flex:1; padding:10px 0; background:var(--surface2); border:1px solid var(--border); border-radius:8px; color:var(--text-dim); cursor:pointer; font-family:'JetBrains Mono',monospace; font-size:11px; font-weight:600; text-align:center; transition:background 0.15s, border-color 0.15s; user-select:none; -webkit-user-select:none; }
 .snd-tile.active { background:var(--accent); color:var(--bg); border-color:var(--accent); }
@@ -393,6 +394,15 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
     <input type="range" id="clickMuteRng" min="5" max="95" value="30" step="5"
            class="sl-ctrl" oninput="setClickMutePct(this.value)" style="width:100%; margin-top:4px" disabled>
   </div>
+  <div class="section-title" style="margin:16px 0 8px">Precision <span id="tolLbl" style="font-family:'JetBrains Mono',monospace;text-transform:none;letter-spacing:0;color:var(--green)">±10 ms</span></div>
+  <div class="grid-sub-pills" id="tolLevels" style="margin-bottom:8px">
+    <div class="grid-pill" data-tol="30" onclick="setTol(30)">Easy</div>
+    <div class="grid-pill" data-tol="20" onclick="setTol(20)">Intermediate</div>
+    <div class="grid-pill" data-tol="10" onclick="setTol(10)">Advanced</div>
+    <div class="grid-pill" data-tol="5" onclick="setTol(5)">Extreme</div>
+  </div>
+  <input type="range" id="tolRng" min="3" max="40" value="10" step="1" class="sl-ctrl" oninput="setTol(this.value)" style="width:100%">
+  <div style="font-size:11px;color:var(--text-dim);margin-top:6px;line-height:1.4">Hits within this window count as on time (green). Get everything green, then tighten it.</div>
 </div>
 
 <div class="settings-popover" id="panelMic">
@@ -726,6 +736,7 @@ var isPlaying = false, isInit = false, wakeLock = null, pendingGo = false;
 var bpm = 100, tsTop = 4, tsBot = 4, aMode = 's', latMs = 0, clickVol = 80;
 var measures = []; // array of arrays: [[{t,dur},...],...]
 var sens = 12, hitWin = 120, MR = 35, ML = 150; // min retrigger ms, max hold before re-arm ms
+var tolMs = 10; // on-time window (±ms): dot color, on-time %, histogram, verdict
 var _effHitWin = 120; // hitWin scaled to current tempo — procHit reads this (set in startHitDet)
 var micPoll = null, micMeterI = null;
 var schedT = null, nextNote = 0, curSub = 0, sBeats = [], countOffTids = [], inCountOff = false;
@@ -2009,6 +2020,20 @@ function syncSndTiles() {
   document.getElementById('gridCfg').style.display = clickGrid ? '' : 'none';
   document.getElementById('loopCfg').style.display = loopEnabled ? '' : 'none';
 }
+var TOL_LEVELS = { 30: 'Easy', 20: 'Intermediate', 10: 'Advanced', 5: 'Extreme' };
+function setTol(v) {
+  tolMs = Math.max(3, Math.min(40, parseInt(v) || 10));
+  localStorage.setItem('tt_tol', tolMs);
+  document.getElementById('tolRng').value = tolMs;
+  document.getElementById('tolLbl').textContent = '\u00b1' + tolMs + ' ms' + (TOL_LEVELS[tolMs] ? ' \u00b7 ' + TOL_LEVELS[tolMs] : '');
+  document.querySelectorAll('#tolLevels .grid-pill').forEach(function(p) {
+    p.classList.toggle('active', parseInt(p.dataset.tol) === tolMs);
+  });
+  // Re-judge the results already on screen
+  var strip = document.getElementById('resultStrip');
+  if (!isPlaying && sessH.length && strip && strip.style.display !== 'none') showResultStrip();
+}
+
 function setClickMute(on) {
   clickMute = on;
   document.getElementById('clickMuteChk').checked = on;
@@ -3575,10 +3600,12 @@ function procHit(ht) {
 function renderHit(mi, ni, off) {
   var dot = document.getElementById('hd'+mi+'_'+ni);
   if (!dot) return;
-  // Clamp offset to ±50ms for display, map to 0-100% position
-  var clamped = Math.max(-50, Math.min(50, off));
-  var pct = 50 + (clamped / 50) * 45; // 5% to 95% range, 50% = center
-  var color = Math.abs(off) <= 10 ? 'var(--green)' : (off < 0 ? 'var(--red)' : 'var(--blue)');
+  // Display range is 3× the on-time window, so the green zone is always the
+  // middle third and tighter levels magnify small errors.
+  var range = Math.max(15, tolMs * 3);
+  var clamped = Math.max(-range, Math.min(range, off));
+  var pct = 50 + (clamped / range) * 45; // 5% to 95% range, 50% = center
+  var color = Math.abs(off) <= tolMs ? 'var(--green)' : (off < 0 ? 'var(--red)' : 'var(--blue)');
   dot.style.left = pct + '%';
   dot.style.background = color;
   dot.classList.add('show');
@@ -3983,27 +4010,34 @@ function showResultStrip() {
   var avg = offs.reduce(function(a,b){return a+b;},0) / offs.length;
   var absAvg = offs.reduce(function(a,b){return a+Math.abs(b);},0) / offs.length;
   var sd = Math.sqrt(offs.reduce(function(a,b){return a+(b-avg)*(b-avg);},0) / offs.length);
-  var oN = offs.filter(function(o){return Math.abs(o) <= 15;}).length;
+  var oN = offs.filter(function(o){return Math.abs(o) <= tolMs;}).length;
   var oP = Math.round(oN / offs.length * 100);
 
   var durSec = Math.round((Date.now() - sessStart) / 1000);
   var durStr = durSec >= 60 ? Math.floor(durSec / 60) + 'm ' + (durSec % 60) + 's' : durSec + 's';
 
   var tend, tstyle, tcolor;
-  if (Math.abs(avg) <= 5) { tend = 'Excellent \u2014 centered'; tstyle = 'color:var(--green)'; tcolor = '#4ade80'; }
-  else if (avg < -5) { tend = 'Rushing ~' + Math.abs(Math.round(avg)) + 'ms early'; tstyle = 'color:var(--red)'; tcolor = '#f87171'; }
+  var cen = Math.max(2, tolMs / 2); // average within half the window counts as centered
+  if (Math.abs(avg) <= cen) { tend = 'Excellent \u2014 centered'; tstyle = 'color:var(--green)'; tcolor = '#4ade80'; }
+  else if (avg < 0) { tend = 'Rushing ~' + Math.abs(Math.round(avg)) + 'ms early'; tstyle = 'color:var(--red)'; tcolor = '#f87171'; }
   else { tend = 'Dragging ~' + Math.round(avg) + 'ms late'; tstyle = 'color:var(--blue)'; tcolor = '#60a5fa'; }
 
   // Histogram
-  var bins = [{l:'<-30',mn:-Infinity,mx:-30,c:'var(--red)',hx:'#f87171'},{l:'-30..-10',mn:-30,mx:-10,c:'#f87171',hx:'#f87171'},{l:'\u00b110',mn:-10,mx:10,c:'var(--green)',hx:'#4ade80'},{l:'+10..+30',mn:10,mx:30,c:'#60a5fa',hx:'#60a5fa'},{l:'>+30',mn:30,mx:Infinity,c:'var(--blue)',hx:'#60a5fa'}];
-  var bc = bins.map(function(b){return offs.filter(function(o){return o>=b.mn&&o<b.mx;}).length;});
-  bc[bc.length-1] = offs.filter(function(o){return o>=30;}).length;
+  // Bands follow the on-time window: ±T green, T..3T near, beyond 3T far
+  var T = tolMs, T3 = tolMs * 3;
+  var bins = [{l:'<-'+T3,c:'var(--red)',hx:'#f87171'},{l:'-'+T3+'..-'+T,c:'#f87171',hx:'#f87171'},{l:'\u00b1'+T,c:'var(--green)',hx:'#4ade80'},{l:'+'+T+'..+'+T3,c:'#60a5fa',hx:'#60a5fa'},{l:'>+'+T3,c:'var(--blue)',hx:'#60a5fa'}];
+  var bc = [0,0,0,0,0];
+  offs.forEach(function(o) {
+    if (Math.abs(o) <= T) bc[2]++;
+    else if (o < 0) bc[o < -T3 ? 0 : 1]++;
+    else bc[o > T3 ? 4 : 3]++;
+  });
   var mx = Math.max.apply(null, bc.concat([1]));
 
   // Store for share card
   lastResult = {
     bpm: sessBpm, dur: durStr, date: new Date().toLocaleDateString(),
-    tend: tend, tcolor: tcolor, hits: sessH.length, oP: oP,
+    tend: tend, tcolor: tcolor, hits: sessH.length, oP: oP, tol: tolMs,
     avg: Math.round(avg), absAvg: Math.round(absAvg), sd: Math.round(sd),
     bins: bins.map(function(b,i){ return {l:b.l, c:b.hx, v:bc[i]}; }), mx: mx
   };
@@ -4028,7 +4062,7 @@ function showResultStrip() {
     '<div class="result-stat">avg <span>'+Math.round(avg)+'ms</span></div>' +
     '<div class="result-stat">|avg| <span>'+Math.round(absAvg)+'ms</span></div>' +
     '<div class="result-stat">\u03C3 <span>\u00b1'+Math.round(sd)+'ms</span></div>' +
-    '<div class="result-stat">on-time <span style="color:var(--green)">'+oP+'%</span></div>' +
+    '<div class="result-stat">on-time (\u00b1'+tolMs+'ms) <span style="color:var(--green)">'+oP+'%</span></div>' +
     '</div>' + histHtml + calNote + '</div>';
   strip.style.display = 'block';
   // Hide pattern area so results take over the section
@@ -4094,7 +4128,7 @@ function renderShareCard() {
     {l:'avg', v:r.avg+'ms', c:'#e8e8ec'},
     {l:'|avg|', v:r.absAvg+'ms', c:'#e8e8ec'},
     {l:'\u03C3', v:'\u00b1'+r.sd+'ms', c:'#e8e8ec'},
-    {l:'on-time', v:r.oP+'%', c:'#4ade80'}
+    {l:'on-time \u00b1'+r.tol+'ms', v:r.oP+'%', c:'#4ade80'}
   ];
   var sx = 24;
   stats.forEach(function(s) {
@@ -4144,7 +4178,7 @@ function renderShareCard() {
   x.fillText(r.oP + '%', circX, circY + 5);
   x.font = '10px "JetBrains Mono", monospace';
   x.fillStyle = '#888';
-  x.fillText('on-time', circX, circY + 20);
+  x.fillText('on-time \u00b1' + r.tol + 'ms', circX, circY + 20);
   x.textAlign = 'left';
 
   return c;
@@ -4367,6 +4401,7 @@ function adjTSPop(which, d) {
   if (clickGrid) renderGridPos();
   setClickMute(clickMute);
   setClickMutePct(clickMutePct);
+  setTol(localStorage.getItem('tt_tol') || 10);
   setGridSub(gridSub, true);
   // Populate loop selector
   var loopSelEl = document.getElementById('loopSel');
