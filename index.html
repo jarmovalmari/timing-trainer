@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="tt-build" content="2026-12-19.2">
+<meta name="tt-build" content="2026-12-19.3">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Timing Trainer</title>
@@ -3632,11 +3632,24 @@ function kitBuild(samples) {
     });
     if (n) { var tot = 0; t.forEach(function(y) { tot += y; }); T[c] = t.map(function(y) { return y / tot; }); }
   });
-  // Signature frequency range: the bands where each template is strongest
-  var range = {};
-  Object.keys(T).forEach(function(c) {
-    var mx = Math.max.apply(null, T[c]), lo = -1, hi = -1;
-    T[c].forEach(function(y, b) { if (y >= mx * 0.5) { if (lo < 0) lo = b; hi = b; } });
+  // Timing range per drum: the contiguous bands where THIS drum dominates the
+  // other templates (≥60% of the summed template energy) and is itself
+  // strong. Used to time each drum inside a combined hit. A wider "signature"
+  // range let the hi-hat's crack leak into the snare's range, so the snare
+  // (and backbeat) took on the hi-hat's timing.
+  var range = {}, cls = Object.keys(T);
+  cls.forEach(function(c) {
+    var mx = Math.max.apply(null, T[c]), dom = [], best = -1, bs = -1;
+    for (var b = 0; b < nb; b++) {
+      var tot = 0; cls.forEach(function(k) { tot += T[k][b]; });
+      dom.push(tot > 0 ? T[c][b] / tot : 0);
+      var sc = T[c][b] * dom[b];
+      if (sc > bs) { bs = sc; best = b; }
+    }
+    var ok = function(b) { return dom[b] >= 0.6 && T[c][b] >= mx * 0.15; };
+    var lo = best, hi = best;
+    while (lo > 0 && ok(lo - 1)) lo--;
+    while (hi < nb - 1 && ok(hi + 1)) hi++;
     range[c] = [KIT_EDGES[lo], KIT_EDGES[hi + 1]];
   });
   return { scale: scale, T: T, range: range, delay: {} };
@@ -3739,7 +3752,7 @@ function kitSelfTest(samples) {
 function kitLoad() {
   try {
     var k = JSON.parse(localStorage.getItem('tt_kit'));
-    if (k && k.samples && k.v === 2) { kitModel = kitBuild(k.samples); if (kitModel) kitModel.delay = k.delay || {}; return k; }
+    if (k && k.samples && k.v === 3) { kitModel = kitBuild(k.samples); if (kitModel) kitModel.delay = k.delay || {}; return k; }
   } catch(e) {}
   kitModel = null;
   return null;
@@ -3840,7 +3853,7 @@ function saveKit() {
     }).filter(function(v) { return v !== null; }).sort(function(a, b) { return a - b; });
     if (d.length) delay[c] = d[Math.floor(d.length / 2)];
   });
-  localStorage.setItem('tt_kit', JSON.stringify({ v: 2, samples: kit.samples, delay: delay, test: kit.result, at: Date.now() }));
+  localStorage.setItem('tt_kit', JSON.stringify({ v: 3, samples: kit.samples, delay: delay, test: kit.result, at: Date.now() }));
   kitLoad();
   fpDraw(); // switch the chart to per-drum lanes
   closeKitTrainer();
