@@ -2114,7 +2114,7 @@ function setTol(v) {
   document.querySelectorAll('#tolLevels .grid-pill').forEach(function(p) {
     p.classList.toggle('active', parseInt(p.dataset.tol) === tolMs);
   });
-  if (document.getElementById('fpTol')) { fpSyncUI(); fpReadout(); fpDraw(); }
+  if (document.getElementById('fpTol')) { if (fp.stats) fpRecount(); fpSyncUI(); fpReadout(); fpDraw(); }
   // Re-judge the results already on screen
   var strip = document.getElementById('resultStrip');
   if (!isPlaying && sessH.length && strip && strip.style.display !== 'none') showResultStrip();
@@ -3331,8 +3331,8 @@ var FP_CLICK_MODES = [
   { id: 'off', label: 'No click' }
 ];
 var fp = { running: false, grid: 4, cm: FP_CLICK_MODES[0], beat: 0.6, step: 0.15, t0: 0,
-           nextClick: 0, clickIdx: 0, det: null, hits: [], allHits: [], tr: null, focus: 'all', pendFp: [],
-           sched: null, poll: null, raf: null };
+           nextClick: 0, clickIdx: 0, det: null, hits: [], stats: null, last: {}, tr: null, focus: 'all', pendFp: [],
+           sched: null, poll: null };
 var FP_SPAN = 6;    // seconds of history in the chart
 var FP_ROLL = 8;    // hits in the rolling readout
 var FP_FIT = 16;    // hits in the tempo-tracking fit
@@ -3405,7 +3405,7 @@ async function fpStart() {
   fp.beat = 60 / bpm; fp.step = fp.beat / fp.grid;
   fp.t0 = audioCtx.currentTime + 0.25;
   fp.nextClick = fp.t0; fp.clickIdx = 0;
-  fp.det = makeHitDetector(); fp.hits = []; fp.allHits = []; fp.tr = null; fp.pendFp = [];
+  fp.det = makeHitDetector(); fp.hits = []; fp.stats = fpNewStats(); fp.last = {}; fp.tr = null; fp.pendFp = [];
   clickBlank = [];
   fp.running = true;
   if (masterGain) { masterGain.gain.cancelScheduledValues(0); masterGain.gain.setValueAtTime(1, audioCtx.currentTime); }
@@ -3414,7 +3414,7 @@ async function fpStart() {
   }).catch(function() {});
   document.getElementById('btnGo').style.display = 'none';
   document.getElementById('btnStop').style.display = '';
-  fpReadout();
+  fpReadout(); fpDraw();
 
   fp.sched = setInterval(function() {
     if (!fp.running) return;
@@ -3445,41 +3445,27 @@ async function fpStart() {
         var bt = fp.det.lastPoll, changed = false;
         fp.pendFp = fp.pendFp.filter(function(p) {
           if (bt - p.on < KIT_DELAY) return true;
-          var r = kitClassify(kitCapture(p.on, bt));
-          p.h.cls = r ? r.labels : null; changed = true;
-          if (r) {
-            p.h.inst = {};
-            if (r.labels.length > 1) {
-              var pd = kitPerDrum(p.on, bt, r.labels, kitModel);
-              r.labels.forEach(function(c) { p.h.inst[c] = pd[c] !== undefined ? p.h.off + pd[c] : p.h.off; });
-            } else p.h.inst[r.labels[0]] = p.h.off;
-          }
+          fpClassified(p.h, p.on, bt); changed = true;
           return false;
         });
-        if (changed) fpReadout();
+        if (changed) { fpReadout(); fpDraw(); }
       }
     } catch(e) {}
   }, 4);
 
-  (function frame() {
-    if (!fp.running) return;
-    fpDraw();
-    fp.raf = requestAnimationFrame(frame);
-  })();
 }
 
 function fpStop() {
   fp.running = false;
   if (fp.sched) { clearInterval(fp.sched); fp.sched = null; }
   if (fp.poll) { clearInterval(fp.poll); fp.poll = null; }
-  if (fp.raf) { cancelAnimationFrame(fp.raf); fp.raf = null; }
   if (masterGain) masterGain.gain.setValueAtTime(0, audioCtx.currentTime); // silence queued clicks
   clickBlank = [];
   if (wakeLock) { wakeLock.release(); wakeLock = null; }
   document.getElementById('btnStop').style.display = 'none';
   document.getElementById('btnGo').style.display = '';
   fpReadout();
-  fpDraw(); // freeze the chart where it stopped
+  fpDraw(); // lanes switch to the session results
 }
 
 /* Tempo tracker (No click mode, after the count-in). Each hit gets a grid
@@ -3861,19 +3847,28 @@ function closeKitTrainer() {
   document.getElementById('kitOv').classList.remove('show');
 }
 
-function fpMatches(h) {
-  var f = fp.focus;
-  if (f === 'all') return true;
-  if (!h.cls) return false; // not (yet) classified
-  if (f === 'backbeat') return h.bb && h.cls.indexOf('snare') >= 0;
-  return h.cls.indexOf(f) >= 0;
+/* Session statistics, kept as running totals per category (all, each drum,
+   backbeat) so the cost per hit stays constant however long the session
+   runs. Offsets are kept only for the after-session distribution and for
+   re-judging when the precision window changes. */
+var FP_CATS = ['all', 'kick', 'snare', 'hat', 'backbeat'];
+function fpNewStats() {
+  var st = {};
+  FP_CATS.forEach(function(c) { st[c] = { offs: [], n: 0, s: 0, ss: 0, onT: 0, wN: 0, wS: 0, gN: 0, gS: 0 }; });
+  return st;
 }
-
-// The offset to show for a hit under the current focus: in a combined hit
-// (e.g. kick + hat) each drum has its own timing.
-function fpOff(h) {
-  var c = fp.focus === 'backbeat' ? 'snare' : fp.focus;
-  return (h.inst && h.inst[c] !== undefined) ? h.inst[c] : h.off;
+function fpAdd(cat, off, silent) {
+  var a = fp.stats[cat];
+  a.offs.push(off); a.n++; a.s += off; a.ss += off * off;
+  if (Math.abs(off) <= tolMs) a.onT++;
+  if (silent) { a.gN++; a.gS += off; } else { a.wN++; a.wS += off; }
+  fp.last[cat] = { off: off, silent: silent };
+}
+function fpRecount() { // precision window changed
+  FP_CATS.forEach(function(c) {
+    var a = fp.stats[c]; a.onT = 0;
+    a.offs.forEach(function(o) { if (Math.abs(o) <= tolMs) a.onT++; });
+  });
 }
 
 function fpSetFocus(f) {
@@ -3895,28 +3890,39 @@ function fpHit(t) {
   }
   // Backbeat = on the beat, beats 2 and 4 (every other beat in other meters)
   var bb = k % fp.grid === 0 && (beatN % tsTop) % 2 === 1;
-  var h = { t: comp, off: off, silent: silent, bb: bb, cls: kitModel ? undefined : null };
-  fp.hits.push(h);
-  fp.allHits.push(h);
+  var h = { t: comp, off: off, silent: silent, bb: bb };
+  fp.hits.push(h); // short window, only for the tempo tracker's evenness readout
   while (fp.hits.length && fp.hits[0].t < comp - FP_SPAN - 1) fp.hits.shift();
+  fpAdd('all', off, silent);
   if (kitModel) fp.pendFp.push({ on: t, h: h }); // classified once the fingerprint window is in
-  fpReadout();
+  fpReadout(); fpDraw();
+}
+
+// A classified hit: each drum in it gets its own timing (combined hits)
+function fpClassified(h, on, bufTime) {
+  var r = kitClassify(kitCapture(on, bufTime));
+  if (!r) return;
+  var pd = r.labels.length > 1 ? kitPerDrum(on, bufTime, r.labels, kitModel) : {};
+  r.labels.forEach(function(c) {
+    var off = pd[c] !== undefined ? h.off + pd[c] : h.off;
+    fpAdd(c, off, h.silent);
+    if (c === 'snare' && h.bb) fpAdd('backbeat', off, h.silent);
+  });
 }
 
 function fpReadout() {
   var ms = document.getElementById('fpMs'), vd = document.getElementById('fpVerdict'), sub = document.getElementById('fpSub');
-  var focused = fp.allHits.filter(fpMatches);
-  var o = focused.map(fpOff);
+  var a = fp.stats ? fp.stats[fp.focus] : null;
   function setV(col, text) { ms.style.color = col; vd.textContent = text; vd.style.color = col; }
-  function mean(a) { return a.reduce(function(s, v) { return s + v; }, 0) / a.length; }
-  function sdOf(a) { var m = mean(a); return Math.sqrt(a.reduce(function(s, v) { return s + (v - m) * (v - m); }, 0) / a.length); }
-  if (!o.length) {
+  function sg(v) { v = Math.round(v); return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v); }
+  if (!a || !a.n) {
     var what = { kick: 'the kick', snare: 'the snare', hat: 'the hi-hat', backbeat: 'the backbeat' }[fp.focus];
     ms.innerHTML = '&ndash;'; setV('', fp.running ? (what ? 'Listening for ' + what + '\u2026' : 'Listening\u2026') : 'Press GO and start playing');
     sub.textContent = '';
     return;
   }
-  var onT = Math.round(o.filter(function(x) { return Math.abs(x) <= tolMs; }).length / o.length * 100);
+  var onT = Math.round(a.onT / a.n * 100);
+  var mean = a.s / a.n, sd = Math.sqrt(Math.max(0, a.ss / a.n - mean * mean));
 
   // No click: tempo is the headline. Judged by how far you'd drift per bar.
   if (fpTracking()) {
@@ -3926,27 +3932,29 @@ function fpReadout() {
     if (Math.abs(drift) <= tolMs) setV('var(--green)', 'Steady tempo');
     else if (drift < 0) setV('var(--red)', 'Speeding up');
     else setV('var(--blue)', 'Slowing down');
-    var ev = fp.hits.filter(function(h) { return h.t > fp.tr.ts[0] - 0.001; }).map(function(h) { return h.off; });
-    sub.textContent = 'target ' + bpm + ' \u00b7 ' + (drift > 0 ? '+' : '') + Math.round(drift) + ' ms/bar \u00b7 evenness \u03C3 ' + Math.round(sdOf(ev.length ? ev : [0])) + ' ms';
+    var ev = 0, en = 0, es = 0;
+    fp.hits.forEach(function(h) { if (h.t > fp.tr.ts[0] - 0.001) { en++; es += h.off; ev += h.off * h.off; } });
+    var em = en ? es / en : 0, esd = en ? Math.sqrt(Math.max(0, ev / en - em * em)) : 0;
+    sub.textContent = 'target ' + bpm + ' \u00b7 ' + (drift > 0 ? '+' : '') + Math.round(drift) + ' ms/bar \u00b7 evenness \u03C3 ' + Math.round(esd) + ' ms';
     return;
   }
 
-  var recent = o.slice(-FP_ROLL);
-  var avg = mean(recent), r = Math.round(avg);
-  if (Math.abs(avg) <= Math.max(2, tolMs / 2)) setV('var(--green)', 'In the pocket');
-  else if (avg < 0) setV('var(--red)', 'Rushing');
+  // Live: rolling average of the last few hits. Stopped: the whole session.
+  var shown = mean;
+  if (fp.running) {
+    var recent = a.offs.slice(-FP_ROLL);
+    shown = recent.reduce(function(s, v) { return s + v; }, 0) / recent.length;
+  }
+  if (Math.abs(shown) <= Math.max(2, tolMs / 2)) setV('var(--green)', 'In the pocket');
+  else if (shown < 0) setV('var(--red)', 'Rushing');
   else setV('var(--blue)', 'Dragging');
-  ms.innerHTML = (r > 0 ? '+' : r < 0 ? '\u2212' : '') + Math.abs(r) + '<small>ms</small>';
+  ms.innerHTML = sg(shown) + '<small>ms</small>';
 
   // Gap click: the key number is how you hold the time once the click goes silent
-  var sess = focused;
-  var wc = sess.filter(function(h) { return !h.silent; }).map(fpOff);
-  var gp = sess.filter(function(h) { return h.silent; }).map(fpOff);
-  if (fp.cm.on && gp.length) {
-    function f(v) { v = Math.round(v); return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v); }
-    sub.textContent = 'with click ' + (wc.length ? f(mean(wc)) : '\u2013') + ' ms \u00b7 in the gap ' + f(mean(gp)) + ' ms \u00b7 ' + onT + '% on time';
+  if (fp.cm.on && a.gN) {
+    sub.textContent = 'with click ' + (a.wN ? sg(a.wS / a.wN) : '\u2013') + ' ms \u00b7 in the gap ' + sg(a.gS / a.gN) + ' ms \u00b7 ' + onT + '% on time';
   } else {
-    sub.textContent = onT + '% on time \u00b7 \u03C3 ' + Math.round(sdOf(o)) + ' ms \u00b7 ' + o.length + ' hits';
+    sub.textContent = (fp.running ? '' : 'session \u00b7 ') + onT + '% on time \u00b7 \u03C3 ' + Math.round(sd) + ' ms \u00b7 ' + a.n + ' hits';
   }
 }
 
@@ -3957,14 +3965,13 @@ function fpSizeChart() {
   c.height = Math.max(1, Math.round(c.clientHeight * dpr));
 }
 
-/* Lanes chart. Rows follow drum notation — hi-hat top, snare middle, kick
-   bottom. The lanes are always shown; until a kit is trained every hit goes
-   in the middle lane (labelled "All") with a hint to tap ⚙. Within a lane, timing runs
-   left/right: rushing left of the centre line, dragging right, inside a green
-   on-time band. Each lane shows its last FP_LANE_N hits, newest brightest
-   (outlined), plus a tick at the lane's rolling average. Hits in the silent
-   bars of a gap click are hollow rings. */
-var FP_LANE_N = 12;
+/* Lanes chart, ordered like drum notation: hi-hat top, snare middle, kick
+   bottom (untrained: every hit in the middle "All" lane). Timing runs
+   left/right: rushing left of the centre line, dragging right.
+   - While playing: only the latest hit per drum (hollow = silent gap bar).
+   - After STOP: each lane shows the session's distribution for that drum,
+     its average, and avg · σ · on-time.
+   Redrawn only when something changes (a hit, stop, focus/window change). */
 function fpDraw() {
   var c = document.getElementById('fpChart');
   if (!c || appMode !== 'free') return;
@@ -3972,73 +3979,73 @@ function fpDraw() {
   x.clearRect(0, 0, W, H);
   var trained = !!kitModel;
   var lanes = trained ? [['hat', 'Hat'], ['snare', 'Snare'], ['kick', 'Kick']]
-                      : [['hat', 'Hat', true], [null, 'All'], ['kick', 'Kick', true]]; // [class, label, placeholder]
-  var labelW = 46 * dpr, pad = 10 * dpr;
-  var x0 = labelW + pad, x1 = W - pad, mid = (x0 + x1) / 2;
+                      : [['hat', 'Hat', true], ['all', 'All'], ['kick', 'Kick', true]]; // [category, label, placeholder]
+  var pad = 10 * dpr, x0 = 46 * dpr + pad, x1 = W - pad, mid = (x0 + x1) / 2;
   var range = Math.max(15, tolMs * 3);       // same scale rule as the Pattern-mode dots
   var xPer = (x1 - x0) / 2 / range;
   var laneH = H / lanes.length;
-  function col(off) { return Math.abs(off) <= tolMs ? '34,197,94' : off < 0 ? '239,68,68' : '59,130,246'; }
+  var results = !fp.running && fp.stats && fp.stats.all.n > 0;
+  function col(off, a) { return 'rgba(' + (Math.abs(off) <= tolMs ? '34,197,94' : off < 0 ? '239,68,68' : '59,130,246') + ',' + a + ')'; }
+  function px(off) { return mid + Math.max(-range, Math.min(range, off)) * xPer; }
 
-  // On-time band + centre line across all lanes
   x.fillStyle = 'rgba(34,197,94,0.10)';
   x.fillRect(mid - tolMs * xPer, 0, tolMs * 2 * xPer, H);
   x.fillStyle = 'rgba(232,232,236,0.30)';
   x.fillRect(mid - 0.5 * dpr, 0, dpr, H);
+  x.textBaseline = 'middle';
 
   lanes.forEach(function(ln, li) {
-    var cls = ln[0], y0 = li * laneH, yc = y0 + laneH / 2;
-    // Is this lane in focus? (All = every lane)
-    var f = fp.focus, laneOn = !ln[2] && (f === 'all' || f === cls || (f === 'backbeat' && cls === 'snare') || !cls);
+    var y0 = li * laneH, yc = y0 + laneH / 2, f = fp.focus;
+    // Backbeat focus reads the snare lane from the backbeat-only stats
+    var cat = (ln[0] === 'snare' && f === 'backbeat') ? 'backbeat' : ln[0];
+    var on = !ln[2] && (f === 'all' || f === ln[0] || (f === 'backbeat' && ln[0] === 'snare') || cat === 'all');
+    var dim = on ? 1 : 0.3;
     if (li > 0) { x.fillStyle = 'rgba(232,232,236,0.08)'; x.fillRect(0, y0, W, dpr); }
     x.font = '600 ' + (11 * dpr) + 'px "DM Sans", sans-serif';
-    x.fillStyle = laneOn ? 'rgba(232,232,236,0.85)' : 'rgba(232,232,236,0.3)';
-    x.textBaseline = 'middle';
+    x.fillStyle = 'rgba(232,232,236,' + (on ? 0.85 : 0.3) + ')';
     x.textAlign = 'left';
     x.fillText(ln[1], pad, yc);
     if (ln[2]) {
-      if (li === 0) { // hint, once
+      if (li === 0) {
         x.font = (10 * dpr) + 'px "DM Sans", sans-serif';
         x.fillStyle = 'rgba(232,232,236,0.45)';
         x.textAlign = 'right';
         x.fillText('Tap \u2699 to give each drum its own lane', x1, yc);
-        x.textAlign = 'left';
       }
       return;
     }
-    // Last N hits for this lane (newest last)
-    var pts = [];
-    for (var i = fp.allHits.length - 1; i >= 0 && pts.length < FP_LANE_N; i--) {
-      var h = fp.allHits[i], off;
-      if (!cls) off = h.off;
-      else if (h.inst && h.inst[cls] !== undefined) off = h.inst[cls];
-      else continue;
-      // Backbeat focus: only backbeat snares are "in focus" within the snare lane
-      var on = laneOn && !(f === 'backbeat' && !h.bb);
-      pts.push({ off: off, on: on, silent: h.silent, idx: i });
-    }
-    pts.reverse();
-    pts.forEach(function(p, k) {
-      var age = (pts.length - 1 - k) / FP_LANE_N;            // 0 = newest
-      var a = (p.on ? 1 : 0.25) * (1 - age * 0.85);
-      var cl = Math.max(-range, Math.min(range, p.off));
-      var jy = (((p.idx * 37) % 7) - 3) / 3 * laneH * 0.18;  // spread repeats vertically
-      var px = mid + cl * xPer, py = yc + jy, r = 5 * dpr;
-      x.beginPath(); x.arc(px, py, r, 0, Math.PI * 2);
-      if (p.silent) { x.strokeStyle = 'rgba(' + col(p.off) + ',' + a + ')'; x.lineWidth = 2 * dpr; x.stroke(); }
-      else { x.fillStyle = 'rgba(' + col(p.off) + ',' + a + ')'; x.fill(); }
-      if (k === pts.length - 1 && p.on) { // newest: white outline
-        x.beginPath(); x.arc(px, py, r + 2 * dpr, 0, Math.PI * 2);
-        x.strokeStyle = 'rgba(232,232,236,0.8)'; x.lineWidth = 1.5 * dpr; x.stroke();
+    if (!fp.stats) return;
+    var a = fp.stats[cat];
+
+    if (results) {
+      if (!a.n) return;
+      // Distribution: 31 bins across the visible range
+      var nb = 31, bw = (2 * range) / nb, bins = new Array(nb).fill(0), bmax = 1;
+      for (var i = 0; i < a.offs.length; i++) {
+        var b = Math.floor((Math.max(-range, Math.min(range - 1e-9, a.offs[i])) + range) / bw);
+        if (++bins[b] > bmax) bmax = bins[b];
       }
-    });
-    // Rolling average tick (last 8 in-focus hits)
-    var recent = pts.filter(function(p) { return p.on; }).slice(-8);
-    if (recent.length >= 2) {
-      var m = recent.reduce(function(s, p) { return s + p.off; }, 0) / recent.length;
-      var mx = mid + Math.max(-range, Math.min(range, m)) * xPer;
-      x.fillStyle = 'rgba(' + col(m) + ',0.95)';
-      x.fillRect(mx - 1.5 * dpr, y0 + laneH * 0.12, 3 * dpr, laneH * 0.76);
+      var colW = (x1 - x0) / nb, base = y0 + laneH * 0.9, hMax = laneH * 0.55;
+      for (var j = 0; j < nb; j++) {
+        if (!bins[j]) continue;
+        var bc = -range + (j + 0.5) * bw, bh = Math.max(2 * dpr, bins[j] / bmax * hMax);
+        x.fillStyle = col(bc, 0.85 * dim);
+        x.fillRect(x0 + j * colW + 0.5 * dpr, base - bh, colW - dpr, bh);
+      }
+      var m = a.s / a.n, sd = Math.sqrt(Math.max(0, a.ss / a.n - m * m));
+      x.fillStyle = 'rgba(232,232,236,' + 0.9 * dim + ')';
+      x.fillRect(px(m) - dpr, y0 + laneH * 0.12, 2 * dpr, laneH * 0.78);
+      x.font = (10 * dpr) + 'px "JetBrains Mono", monospace';
+      x.fillStyle = 'rgba(232,232,236,' + 0.75 * dim + ')';
+      x.textAlign = 'right';
+      var mr = Math.round(m);
+      x.fillText((mr > 0 ? '+' : '') + mr + ' \u00b7 \u03C3' + Math.round(sd) + ' \u00b7 ' + Math.round(a.onT / a.n * 100) + '%', x1, y0 + laneH * 0.2);
+    } else {
+      var L = fp.last[cat];
+      if (!L) return;
+      x.beginPath(); x.arc(px(L.off), yc, 7 * dpr, 0, Math.PI * 2);
+      if (L.silent) { x.strokeStyle = col(L.off, dim); x.lineWidth = 2.5 * dpr; x.stroke(); }
+      else { x.fillStyle = col(L.off, dim); x.fill(); }
     }
   });
 }
