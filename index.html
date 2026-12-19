@@ -3958,7 +3958,8 @@ function fpSizeChart() {
 }
 
 /* Lanes chart. Rows follow drum notation — hi-hat top, snare middle, kick
-   bottom (one "All" lane until a kit is trained). Within a lane, timing runs
+   bottom. The lanes are always shown; until a kit is trained every hit goes
+   in the middle lane (labelled "All") with a hint to tap ⚙. Within a lane, timing runs
    left/right: rushing left of the centre line, dragging right, inside a green
    on-time band. Each lane shows its last FP_LANE_N hits, newest brightest
    (outlined), plus a tick at the lane's rolling average. Hits in the silent
@@ -3969,8 +3970,10 @@ function fpDraw() {
   if (!c || appMode !== 'free') return;
   var x = c.getContext('2d'), W = c.width, H = c.height, dpr = window.devicePixelRatio || 1;
   x.clearRect(0, 0, W, H);
-  var lanes = kitModel ? [['hat', 'Hat'], ['snare', 'Snare'], ['kick', 'Kick']] : [[null, '']];
-  var labelW = kitModel ? 46 * dpr : 0, pad = 10 * dpr;
+  var trained = !!kitModel;
+  var lanes = trained ? [['hat', 'Hat'], ['snare', 'Snare'], ['kick', 'Kick']]
+                      : [['hat', 'Hat', true], [null, 'All'], ['kick', 'Kick', true]]; // [class, label, placeholder]
+  var labelW = 46 * dpr, pad = 10 * dpr;
   var x0 = labelW + pad, x1 = W - pad, mid = (x0 + x1) / 2;
   var range = Math.max(15, tolMs * 3);       // same scale rule as the Pattern-mode dots
   var xPer = (x1 - x0) / 2 / range;
@@ -3986,13 +3989,22 @@ function fpDraw() {
   lanes.forEach(function(ln, li) {
     var cls = ln[0], y0 = li * laneH, yc = y0 + laneH / 2;
     // Is this lane in focus? (All = every lane)
-    var f = fp.focus, laneOn = f === 'all' || f === cls || (f === 'backbeat' && cls === 'snare') || !cls;
+    var f = fp.focus, laneOn = !ln[2] && (f === 'all' || f === cls || (f === 'backbeat' && cls === 'snare') || !cls);
     if (li > 0) { x.fillStyle = 'rgba(232,232,236,0.08)'; x.fillRect(0, y0, W, dpr); }
-    if (ln[1]) {
-      x.font = '600 ' + (11 * dpr) + 'px "DM Sans", sans-serif';
-      x.fillStyle = laneOn ? 'rgba(232,232,236,0.85)' : 'rgba(232,232,236,0.3)';
-      x.textBaseline = 'middle';
-      x.fillText(ln[1], pad, yc);
+    x.font = '600 ' + (11 * dpr) + 'px "DM Sans", sans-serif';
+    x.fillStyle = laneOn ? 'rgba(232,232,236,0.85)' : 'rgba(232,232,236,0.3)';
+    x.textBaseline = 'middle';
+    x.textAlign = 'left';
+    x.fillText(ln[1], pad, yc);
+    if (ln[2]) {
+      if (li === 0) { // hint, once
+        x.font = (10 * dpr) + 'px "DM Sans", sans-serif';
+        x.fillStyle = 'rgba(232,232,236,0.45)';
+        x.textAlign = 'right';
+        x.fillText('Tap \u2699 to give each drum its own lane', x1, yc);
+        x.textAlign = 'left';
+      }
+      return;
     }
     // Last N hits for this lane (newest last)
     var pts = [];
