@@ -40,3 +40,10 @@
 - Amplitude alone can't separate a restrike from ringing; a new hit can even lower the level for a moment through phase cancellation
 - **Rule**: Trigger hits on a *rise* (attack/high-frequency energy, or level ×1.5 over a tracking floor), never on absolute level alone
 - **Rule**: Before claiming a detection change works, run it against synthetic ringing drums (snare + click-less kick, fast tempos, timer stalls) and count misses, doubles, and jitter against the previous version
+
+### Phones keep stale copies of the app — bump the build on every push
+- User reported "still the old dots, no results" after two pushes: GitHub Pages sends max-age=600 and
+  home-screen web apps hold cached pages, so the phone never got the new version
+- The page now has `<meta name="tt-build">`; on open/return it fetches itself fresh and reloads once if the
+  build differs. This only works if the number changes.
+- **Rule**: Bump `tt-build` (date.N) in index.html in every commit that will be pushed. The build shows in Help.

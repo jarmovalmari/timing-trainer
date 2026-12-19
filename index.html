@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="tt-build" content="2026-12-19.2">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Timing Trainer</title>
@@ -324,6 +325,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 .fp-top { display:flex; align-items:center; justify-content:space-between; padding:12px 0; }
 .fp-top h1 { font-family:'Inter Tight',sans-serif; font-size:18px; font-weight:700; letter-spacing:-0.3px; }
 .fp-read { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:0; }
+.fp-label { font-size:11px; font-weight:600; letter-spacing:1.4px; text-transform:uppercase; color:var(--text-dim); min-height:14px; margin-bottom:8px; }
 .fp-ms { font-family:'JetBrains Mono',monospace; font-size:96px; font-weight:800; line-height:1; letter-spacing:-5px; color:var(--text-dim); }
 .fp-ms small { font-size:28px; letter-spacing:0; margin-left:6px; font-weight:600; }
 .fp-verdict { font-size:20px; font-weight:600; margin-top:10px; color:var(--text-dim); }
@@ -391,6 +393,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 <div id="fpScreen">
   <div class="fp-top"><h1>Free Play</h1><div class="mode-sw"><div data-m="pattern" onclick="setAppMode('pattern')">Pattern</div><div data-m="free" onclick="setAppMode('free')">Free Play</div></div></div>
   <div class="fp-read">
+    <div class="fp-label" id="fpLabel"></div>
     <div class="fp-ms" id="fpMs">&ndash;</div>
     <div class="fp-verdict" id="fpVerdict">Press GO and start playing</div>
     <div class="fp-sub" id="fpSub"></div>
@@ -544,6 +547,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 
     <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
       <div style="margin:0 0 8px">Got feedback?</div>
+      <div style="font-family:'JetBrains Mono',monospace;font-size:10px;margin:0 0 8px">Build <span id="buildLbl"></span></div>
       <a class="help-link" href="https://www.instagram.com/jaygr/" target="_blank" rel="noopener" style="color:var(--gold);text-decoration:none">Send DM to @jaygr on Instagram</a>
     </div>
   </div>
@@ -3913,6 +3917,7 @@ function fpClassified(h, on, bufTime) {
 function fpReadout() {
   var ms = document.getElementById('fpMs'), vd = document.getElementById('fpVerdict'), sub = document.getElementById('fpSub');
   var a = fp.stats ? fp.stats[fp.focus] : null;
+  document.getElementById('fpLabel').textContent = (!fp.running && a && a.n) ? 'Session result' : '';
   function setV(col, text) { ms.style.color = col; vd.textContent = text; vd.style.color = col; }
   function sg(v) { v = Math.round(v); return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v); }
   if (!a || !a.n) {
@@ -3968,10 +3973,13 @@ function fpSizeChart() {
 /* Lanes chart, ordered like drum notation: hi-hat top, snare middle, kick
    bottom (untrained: every hit in the middle "All" lane). Timing runs
    left/right: rushing left of the centre line, dragging right.
-   - While playing: only the latest hit per drum (hollow = silent gap bar).
-   - After STOP: each lane shows the session's distribution for that drum,
-     its average, and avg · σ · on-time.
+   - While playing: a bell curve of each drum's last FP_LIVE_N hits — its
+     position is your current tendency, its width your consistency — plus a
+     thin tick at the latest hit. No dots, no history.
+   - After STOP: a smoothed distribution of the whole session per drum, a
+     line at its average, and avg · σ · on-time.
    Redrawn only when something changes (a hit, stop, focus/window change). */
+var FP_LIVE_N = 12;
 function fpDraw() {
   var c = document.getElementById('fpChart');
   if (!c || appMode !== 'free') return;
@@ -3985,10 +3993,41 @@ function fpDraw() {
   var xPer = (x1 - x0) / 2 / range;
   var laneH = H / lanes.length;
   var results = !fp.running && fp.stats && fp.stats.all.n > 0;
-  function col(off, a) { return 'rgba(' + (Math.abs(off) <= tolMs ? '34,197,94' : off < 0 ? '239,68,68' : '59,130,246') + ',' + a + ')'; }
+  var NPTS = 120;
+  function rgb(m) { return Math.abs(m) <= Math.max(2, tolMs / 2) ? '34,197,94' : m < 0 ? '239,68,68' : '59,130,246'; }
   function px(off) { return mid + Math.max(-range, Math.min(range, off)) * xPer; }
+  // Fill + outline a curve given density values at NPTS points across the range
+  function drawCurve(dens, y0, color, alpha) {
+    var mx = 0; for (var i = 0; i < NPTS; i++) if (dens[i] > mx) mx = dens[i];
+    if (mx <= 0) return;
+    var base = y0 + laneH * 0.86, hMax = laneH * 0.7;
+    x.beginPath(); x.moveTo(x0, base);
+    for (var j = 0; j < NPTS; j++) x.lineTo(x0 + (x1 - x0) * j / (NPTS - 1), base - dens[j] / mx * hMax);
+    x.lineTo(x1, base); x.closePath();
+    x.fillStyle = 'rgba(' + color + ',' + 0.28 * alpha + ')'; x.fill();
+    x.beginPath();
+    for (var k = 0; k < NPTS; k++) { var xx = x0 + (x1 - x0) * k / (NPTS - 1), yy = base - dens[k] / mx * hMax; if (k) x.lineTo(xx, yy); else x.moveTo(xx, yy); }
+    x.strokeStyle = 'rgba(' + color + ',' + 0.95 * alpha + ')'; x.lineWidth = 2 * dpr; x.stroke();
+  }
+  function gaussDens(m, sd) {
+    var d = new Array(NPTS);
+    for (var i = 0; i < NPTS; i++) { var v = -range + 2 * range * i / (NPTS - 1); d[i] = Math.exp(-0.5 * (v - m) * (v - m) / (sd * sd)); }
+    return d;
+  }
+  // Kernel density of the whole session; pre-binned so cost doesn't grow with session length
+  function kde(offs, sd) {
+    var bw = 0.5, nb = Math.ceil(2 * range / bw), bins = new Array(nb).fill(0);
+    for (var i = 0; i < offs.length; i++) bins[Math.max(0, Math.min(nb - 1, Math.floor((offs[i] + range) / bw)))]++;
+    var h = Math.max(1.2, 1.06 * sd * Math.pow(offs.length, -0.2)), d = new Array(NPTS).fill(0);
+    for (var b = 0; b < nb; b++) {
+      if (!bins[b]) continue;
+      var bc = -range + (b + 0.5) * bw;
+      for (var p = 0; p < NPTS; p++) { var v = -range + 2 * range * p / (NPTS - 1), z = (v - bc) / h; if (z > -4 && z < 4) d[p] += bins[b] * Math.exp(-0.5 * z * z); }
+    }
+    return d;
+  }
 
-  x.fillStyle = 'rgba(34,197,94,0.10)';
+  x.fillStyle = 'rgba(34,197,94,0.08)';
   x.fillRect(mid - tolMs * xPer, 0, tolMs * 2 * xPer, H);
   x.fillStyle = 'rgba(232,232,236,0.30)';
   x.fillRect(mid - 0.5 * dpr, 0, dpr, H);
@@ -3996,7 +4035,6 @@ function fpDraw() {
 
   lanes.forEach(function(ln, li) {
     var y0 = li * laneH, yc = y0 + laneH / 2, f = fp.focus;
-    // Backbeat focus reads the snare lane from the backbeat-only stats
     var cat = (ln[0] === 'snare' && f === 'backbeat') ? 'backbeat' : ln[0];
     var on = !ln[2] && (f === 'all' || f === ln[0] || (f === 'backbeat' && ln[0] === 'snare') || cat === 'all');
     var dim = on ? 1 : 0.3;
@@ -4016,36 +4054,29 @@ function fpDraw() {
     }
     if (!fp.stats) return;
     var a = fp.stats[cat];
+    if (!a.n) return;
 
     if (results) {
-      if (!a.n) return;
-      // Distribution: 31 bins across the visible range
-      var nb = 31, bw = (2 * range) / nb, bins = new Array(nb).fill(0), bmax = 1;
-      for (var i = 0; i < a.offs.length; i++) {
-        var b = Math.floor((Math.max(-range, Math.min(range - 1e-9, a.offs[i])) + range) / bw);
-        if (++bins[b] > bmax) bmax = bins[b];
-      }
-      var colW = (x1 - x0) / nb, base = y0 + laneH * 0.9, hMax = laneH * 0.55;
-      for (var j = 0; j < nb; j++) {
-        if (!bins[j]) continue;
-        var bc = -range + (j + 0.5) * bw, bh = Math.max(2 * dpr, bins[j] / bmax * hMax);
-        x.fillStyle = col(bc, 0.85 * dim);
-        x.fillRect(x0 + j * colW + 0.5 * dpr, base - bh, colW - dpr, bh);
-      }
-      var m = a.s / a.n, sd = Math.sqrt(Math.max(0, a.ss / a.n - m * m));
+      var m = a.s / a.n, sd = Math.sqrt(Math.max(0, a.ss / a.n - m * m)), col = rgb(m);
+      drawCurve(kde(a.offs, sd), y0, col, dim);
       x.fillStyle = 'rgba(232,232,236,' + 0.9 * dim + ')';
-      x.fillRect(px(m) - dpr, y0 + laneH * 0.12, 2 * dpr, laneH * 0.78);
+      x.fillRect(px(m) - dpr, y0 + laneH * 0.1, 2 * dpr, laneH * 0.76);
       x.font = (10 * dpr) + 'px "JetBrains Mono", monospace';
       x.fillStyle = 'rgba(232,232,236,' + 0.75 * dim + ')';
       x.textAlign = 'right';
       var mr = Math.round(m);
-      x.fillText((mr > 0 ? '+' : '') + mr + ' \u00b7 \u03C3' + Math.round(sd) + ' \u00b7 ' + Math.round(a.onT / a.n * 100) + '%', x1, y0 + laneH * 0.2);
+      x.fillText((mr > 0 ? '+' : '') + mr + ' ms \u00b7 \u03C3' + Math.round(sd) + ' \u00b7 ' + Math.round(a.onT / a.n * 100) + '%', x1, y0 + laneH * 0.18);
     } else {
+      var rec = a.offs.slice(-FP_LIVE_N), rm = 0, rs = 0;
+      rec.forEach(function(v) { rm += v; }); rm /= rec.length;
+      rec.forEach(function(v) { rs += (v - rm) * (v - rm); }); rs = Math.sqrt(rs / rec.length);
+      if (rec.length >= 2) drawCurve(gaussDens(rm, Math.max(1.5, rs)), y0, rgb(rm), dim);
+      // Latest hit: a thin tick on the lane's baseline
       var L = fp.last[cat];
-      if (!L) return;
-      x.beginPath(); x.arc(px(L.off), yc, 7 * dpr, 0, Math.PI * 2);
-      if (L.silent) { x.strokeStyle = col(L.off, dim); x.lineWidth = 2.5 * dpr; x.stroke(); }
-      else { x.fillStyle = col(L.off, dim); x.fill(); }
+      if (L) {
+        x.fillStyle = 'rgba(232,232,236,' + 0.95 * dim + ')';
+        x.fillRect(px(L.off) - 1.5 * dpr, y0 + laneH * 0.62, 3 * dpr, laneH * 0.3);
+      }
     }
   });
 }
@@ -5180,6 +5211,24 @@ function adjTSPop(which, d) {
 // showHelp() overlay removed — the real help lives in #panelHelp (settings popover)
 
 /* ═══════════════════════════════════════════
+   SELF-UPDATE
+   ═══════════════════════════════════════════
+   GitHub Pages lets phones cache the page for 10 min, and home-screen web
+   apps can hold on longer. On open (and when returning to the app) fetch the
+   page fresh; if its build differs, reload once onto it. sessionStorage
+   guards against a reload loop while the CDN is still propagating. */
+var BUILD = (document.querySelector('meta[name="tt-build"]') || {}).content || '';
+function checkForUpdate() {
+  if (isPlaying || fp.running || !window.fetch) return;
+  fetch(location.pathname + '?b=' + Date.now(), { cache: 'reload' }).then(function(r) { return r.text(); }).then(function(t) {
+    var m = t.match(/name="tt-build" content="([^"]+)"/);
+    if (!m || m[1] === BUILD || sessionStorage.getItem('tt_upd') === m[1]) return;
+    sessionStorage.setItem('tt_upd', m[1]);
+    location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
+  }).catch(function() {});
+}
+
+/* ═══════════════════════════════════════════
    BOOT
    ═══════════════════════════════════════════ */
 (function() {
@@ -5253,6 +5302,8 @@ function adjTSPop(which, d) {
   });
   window.addEventListener('resize', function() { if (appMode === 'free') { fpSizeChart(); fpDraw(); } });
   setAppMode(localStorage.getItem('tt_mode') === 'free' ? 'free' : 'pattern');
+  document.getElementById('buildLbl').textContent = BUILD;
+  checkForUpdate();
   setGridSub(gridSub, true);
   // Populate loop selector
   var loopSelEl = document.getElementById('loopSel');
@@ -5402,6 +5453,7 @@ function adjTSPop(which, d) {
       updateMicStatus();
       // Headphones may have been (dis)connected while we were backgrounded
       if (isInit) setTimeout(applyAutoRoute, 400);
+      checkForUpdate();
     }
   });
   // Update mic list when devices change (plug/unplug), then re-detect the
