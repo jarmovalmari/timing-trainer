@@ -328,10 +328,10 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 .fp-ms small { font-size:28px; letter-spacing:0; margin-left:6px; font-weight:600; }
 .fp-verdict { font-size:20px; font-weight:600; margin-top:10px; color:var(--text-dim); }
 .fp-sub { font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--text-dim); margin-top:8px; min-height:14px; }
-.fp-chart-wrap { position:relative; height:130px; margin:8px 0 14px; }
+.fp-chart-wrap { position:relative; height:150px; margin:8px 0 22px; }
 #fpChart { width:100%; height:100%; display:block; border-radius:10px; background:var(--surface); }
-.fp-axis { position:absolute; left:8px; font-family:'JetBrains Mono',monospace; font-size:9px; color:var(--text-dim); pointer-events:none; }
-.fp-axis-top { top:6px; } .fp-axis-bot { bottom:6px; }
+.fp-axis { position:absolute; bottom:-15px; font-family:'JetBrains Mono',monospace; font-size:9px; color:var(--text-dim); pointer-events:none; }
+.fp-axis-l { left:10px; } .fp-axis-r { right:10px; }
 .fp-bpm { display:flex; align-items:center; justify-content:center; gap:22px; margin-bottom:12px; font-family:'JetBrains Mono',monospace; font-size:34px; font-weight:700; }
 .fp-bpm small { font-size:11px; color:var(--text-dim); margin-left:6px; font-weight:500; }
 .fp-step { width:44px; height:44px; border-radius:50%; background:var(--surface2); border:1px solid var(--border); display:flex; align-items:center; justify-content:center; font-size:22px; color:var(--text-dim); cursor:pointer; user-select:none; -webkit-user-select:none; }
@@ -396,7 +396,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
     <div class="fp-sub" id="fpSub"></div>
   </div>
   <div class="fp-chart-wrap">
-    <span class="fp-axis fp-axis-top">late</span><span class="fp-axis fp-axis-bot">early</span>
+    <span class="fp-axis fp-axis-l">&larr; rushing</span><span class="fp-axis fp-axis-r">dragging &rarr;</span>
     <canvas id="fpChart"></canvas>
   </div>
   <div class="fp-bpm">
@@ -3852,6 +3852,7 @@ function saveKit() {
   });
   localStorage.setItem('tt_kit', JSON.stringify({ v: 2, samples: kit.samples, delay: delay, test: kit.result, at: Date.now() }));
   kitLoad();
+  fpDraw(); // switch the chart to per-drum lanes
   closeKitTrainer();
 }
 
@@ -3956,50 +3957,77 @@ function fpSizeChart() {
   c.height = Math.max(1, Math.round(c.clientHeight * dpr));
 }
 
+/* Lanes chart. Rows follow drum notation — hi-hat top, snare middle, kick
+   bottom (one "All" lane until a kit is trained). Within a lane, timing runs
+   left/right: rushing left of the centre line, dragging right, inside a green
+   on-time band. Each lane shows its last FP_LANE_N hits, newest brightest
+   (outlined), plus a tick at the lane's rolling average. Hits in the silent
+   bars of a gap click are hollow rings. */
+var FP_LANE_N = 12;
 function fpDraw() {
   var c = document.getElementById('fpChart');
   if (!c || appMode !== 'free') return;
   var x = c.getContext('2d'), W = c.width, H = c.height, dpr = window.devicePixelRatio || 1;
   x.clearRect(0, 0, W, H);
-  var range = Math.max(15, tolMs * 3);   // same scale rule as the Pattern-mode dots
-  var mid = H / 2, yPer = (H / 2 - 8 * dpr) / range;
-  if (!audioCtx) { drawBand(); return; }
-  var now = fp.running ? audioCtx.currentTime : (fp.hits.length ? fp.hits[fp.hits.length - 1].t + 0.3 : audioCtx.currentTime);
-  var t0 = now - FP_SPAN;
-  function tx(t) { return (t - t0) / FP_SPAN * W; }
-  function drawBand() {
-    x.fillStyle = 'rgba(34,197,94,0.10)';
-    x.fillRect(0, mid - tolMs * yPer, W, tolMs * 2 * yPer);
-    x.fillStyle = 'rgba(232,232,236,0.25)';
-    x.fillRect(0, mid - 0.5 * dpr, W, dpr);
-  }
-  // Beat grid: the true tempo, or your tracked pulse in No click mode
-  var tracking = fpTracking();
-  var gA = tracking ? fp.tr.a : fp.t0, gB = (tracking ? fp.tr.b : fp.step) * fp.grid; // beat length
-  if (gB > 0 && fp.t0) {
-    var n0 = Math.max(0, Math.ceil((t0 - gA) / gB));
-    for (var n = n0; gA + n * gB <= now; n++) {
-      var bx = tx(gA + n * gB);
-      var isBar = n % tsTop === 0;
-      // Shade silent bars in gap mode so drift in the silence stands out
-      if (isBar && fp.cm.on && !fpAudible(n)) {
-        x.fillStyle = 'rgba(255,255,255,0.075)';
-        x.fillRect(bx, 0, tx(gA + (n + tsTop) * gB) - bx, H);
-      }
-      x.fillStyle = isBar ? 'rgba(232,232,236,0.22)' : 'rgba(232,232,236,0.07)';
-      x.fillRect(bx, 0, (isBar ? 1.5 : 1) * dpr, H);
+  var lanes = kitModel ? [['hat', 'Hat'], ['snare', 'Snare'], ['kick', 'Kick']] : [[null, '']];
+  var labelW = kitModel ? 46 * dpr : 0, pad = 10 * dpr;
+  var x0 = labelW + pad, x1 = W - pad, mid = (x0 + x1) / 2;
+  var range = Math.max(15, tolMs * 3);       // same scale rule as the Pattern-mode dots
+  var xPer = (x1 - x0) / 2 / range;
+  var laneH = H / lanes.length;
+  function col(off) { return Math.abs(off) <= tolMs ? '34,197,94' : off < 0 ? '239,68,68' : '59,130,246'; }
+
+  // On-time band + centre line across all lanes
+  x.fillStyle = 'rgba(34,197,94,0.10)';
+  x.fillRect(mid - tolMs * xPer, 0, tolMs * 2 * xPer, H);
+  x.fillStyle = 'rgba(232,232,236,0.30)';
+  x.fillRect(mid - 0.5 * dpr, 0, dpr, H);
+
+  lanes.forEach(function(ln, li) {
+    var cls = ln[0], y0 = li * laneH, yc = y0 + laneH / 2;
+    // Is this lane in focus? (All = every lane)
+    var f = fp.focus, laneOn = f === 'all' || f === cls || (f === 'backbeat' && cls === 'snare') || !cls;
+    if (li > 0) { x.fillStyle = 'rgba(232,232,236,0.08)'; x.fillRect(0, y0, W, dpr); }
+    if (ln[1]) {
+      x.font = '600 ' + (11 * dpr) + 'px "DM Sans", sans-serif';
+      x.fillStyle = laneOn ? 'rgba(232,232,236,0.85)' : 'rgba(232,232,236,0.3)';
+      x.textBaseline = 'middle';
+      x.fillText(ln[1], pad, yc);
     }
-  }
-  drawBand();
-  // Hits: late up, early down
-  fp.hits.forEach(function(h) {
-    if (h.t < t0) return;
-    var m = fpMatches(h), off = m ? fpOff(h) : h.off;
-    var cl = Math.max(-range, Math.min(range, off));
-    x.beginPath();
-    x.arc(tx(h.t), mid - cl * yPer, 4.5 * dpr, 0, Math.PI * 2);
-    x.fillStyle = !m ? 'rgba(232,232,236,0.15)' : Math.abs(off) <= tolMs ? '#22c55e' : (off < 0 ? '#ef4444' : '#3b82f6');
-    x.fill();
+    // Last N hits for this lane (newest last)
+    var pts = [];
+    for (var i = fp.allHits.length - 1; i >= 0 && pts.length < FP_LANE_N; i--) {
+      var h = fp.allHits[i], off;
+      if (!cls) off = h.off;
+      else if (h.inst && h.inst[cls] !== undefined) off = h.inst[cls];
+      else continue;
+      // Backbeat focus: only backbeat snares are "in focus" within the snare lane
+      var on = laneOn && !(f === 'backbeat' && !h.bb);
+      pts.push({ off: off, on: on, silent: h.silent, idx: i });
+    }
+    pts.reverse();
+    pts.forEach(function(p, k) {
+      var age = (pts.length - 1 - k) / FP_LANE_N;            // 0 = newest
+      var a = (p.on ? 1 : 0.25) * (1 - age * 0.85);
+      var cl = Math.max(-range, Math.min(range, p.off));
+      var jy = (((p.idx * 37) % 7) - 3) / 3 * laneH * 0.18;  // spread repeats vertically
+      var px = mid + cl * xPer, py = yc + jy, r = 5 * dpr;
+      x.beginPath(); x.arc(px, py, r, 0, Math.PI * 2);
+      if (p.silent) { x.strokeStyle = 'rgba(' + col(p.off) + ',' + a + ')'; x.lineWidth = 2 * dpr; x.stroke(); }
+      else { x.fillStyle = 'rgba(' + col(p.off) + ',' + a + ')'; x.fill(); }
+      if (k === pts.length - 1 && p.on) { // newest: white outline
+        x.beginPath(); x.arc(px, py, r + 2 * dpr, 0, Math.PI * 2);
+        x.strokeStyle = 'rgba(232,232,236,0.8)'; x.lineWidth = 1.5 * dpr; x.stroke();
+      }
+    });
+    // Rolling average tick (last 8 in-focus hits)
+    var recent = pts.filter(function(p) { return p.on; }).slice(-8);
+    if (recent.length >= 2) {
+      var m = recent.reduce(function(s, p) { return s + p.off; }, 0) / recent.length;
+      var mx = mid + Math.max(-range, Math.min(range, m)) * xPer;
+      x.fillStyle = 'rgba(' + col(m) + ',0.95)';
+      x.fillRect(mx - 1.5 * dpr, y0 + laneH * 0.12, 3 * dpr, laneH * 0.76);
+    }
   });
 }
 
