@@ -153,3 +153,21 @@ Verified in the browser with synthetic drum hits through a real AnalyserNode (la
 readout went Rushing −12 → In the pocket −2 → Dragging +10 as planned; each hit measured within
 ~1 ms of its planned offset (constant bias, removed by calibration). Chart freezes on STOP; mode,
 grid, click and tolerance persist; switching modes stops whatever is running; console clean.
+
+# Free Play — phases 2 + 3
+
+- [x] Click chip cycles: Click on → Gap 1:1 → Gap 1:3 → Gap 2:2 → Gap 4:4 → No click (persisted)
+- [x] Gap click: grid keeps the true tempo through silent bars; silent bars shaded in the chart;
+      readout compares "with click" vs "in the gap" offsets (the internal-clock number)
+- [x] No click: one-bar count-in, then a tempo tracker (least-squares fit of hit times vs grid
+      index over the last 16 hits) → big readout in BPM, Steady / Speeding up / Slowing down
+      judged by drift per bar vs the precision window; dots = evenness vs your own pulse;
+      beat/bar lines follow the tracked pulse
+- [x] Verify with synthetic hits (gap drift, accelerating tempo), push
+
+## Review — phases 2 + 3
+Browser, synthetic hits through a real AnalyserNode:
+- Gap 1:3 @120, silent bars planned −6/−12/−18 ms → measured −5/−11/−17 (constant +1 ms bias);
+  32/32 hits; readout "with click +1 ms · in the gap −11 ms". Silent bars shaded in the chart.
+- No click @100, 8ths with rests, ramp to 104 BPM: 100.2 "Steady" → 101.8 → 103.7 → 104.0
+  "Speeding up". Fit over 16 hits lags a tempo change by ~2 s (smoothing, intended).
