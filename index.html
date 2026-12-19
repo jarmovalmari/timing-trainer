@@ -314,6 +314,32 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 .grid-pos-row { display:flex; gap:6px; flex:1; }
 .grid-pos-btn { width:28px; height:28px; border-radius:50%; border:2px solid var(--border); background:transparent; color:var(--text-dim); font-family:'JetBrains Mono',monospace; font-size:11px; font-weight:600; cursor:pointer; display:flex; align-items:center; justify-content:center; transition:all 0.15s; }
 .grid-pos-btn.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+
+/* Mode switch + Free Play screen */
+.mode-sw { display:flex; background:var(--surface2); border:1px solid var(--border); border-radius:8px; overflow:hidden; flex-shrink:0; }
+.mode-sw div { padding:6px 10px; font-size:11px; font-weight:600; color:var(--text-dim); cursor:pointer; }
+.mode-sw div.on { background:var(--accent); color:var(--bg); }
+#fpScreen { display:none; position:fixed; inset:0; z-index:40; background:var(--bg); flex-direction:column; max-width:540px; margin:0 auto; padding:16px 16px calc(170px + env(safe-area-inset-bottom)); }
+#fpScreen.show { display:flex; }
+.fp-top { display:flex; align-items:center; justify-content:space-between; padding:12px 0; }
+.fp-top h1 { font-family:'Inter Tight',sans-serif; font-size:18px; font-weight:700; letter-spacing:-0.3px; }
+.fp-read { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:0; }
+.fp-ms { font-family:'JetBrains Mono',monospace; font-size:96px; font-weight:800; line-height:1; letter-spacing:-5px; color:var(--text-dim); }
+.fp-ms small { font-size:28px; letter-spacing:0; margin-left:6px; font-weight:600; }
+.fp-verdict { font-size:20px; font-weight:600; margin-top:10px; color:var(--text-dim); }
+.fp-sub { font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--text-dim); margin-top:8px; min-height:14px; }
+.fp-chart-wrap { position:relative; height:130px; margin:8px 0 14px; }
+#fpChart { width:100%; height:100%; display:block; border-radius:10px; background:var(--surface); }
+.fp-axis { position:absolute; left:8px; font-family:'JetBrains Mono',monospace; font-size:9px; color:var(--text-dim); pointer-events:none; }
+.fp-axis-top { top:6px; } .fp-axis-bot { bottom:6px; }
+.fp-bpm { display:flex; align-items:center; justify-content:center; gap:22px; margin-bottom:12px; font-family:'JetBrains Mono',monospace; font-size:34px; font-weight:700; }
+.fp-bpm small { font-size:11px; color:var(--text-dim); margin-left:6px; font-weight:500; }
+.fp-step { width:44px; height:44px; border-radius:50%; background:var(--surface2); border:1px solid var(--border); display:flex; align-items:center; justify-content:center; font-size:22px; color:var(--text-dim); cursor:pointer; user-select:none; -webkit-user-select:none; }
+.fp-step:active { background:var(--border); }
+.fp-chips { display:flex; gap:6px; }
+.fp-chip { flex:1; padding:9px 0; text-align:center; background:var(--surface2); border:1px solid var(--border); border-radius:8px; font-family:'JetBrains Mono',monospace; font-size:13px; color:var(--text-dim); cursor:pointer; user-select:none; -webkit-user-select:none; }
+.fp-chip.fp-wide { flex:2; font-size:11px; }
+.fp-chip.on { background:var(--accent); color:var(--bg); border-color:var(--accent); }
 /* Desktop */
 @media (min-width: 960px) {
   .transport { left:50%; right:auto; width:540px; transform:translateX(-50%); }
@@ -325,6 +351,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
   <div class="header">
     <h1>Timing Trainer</h1>
     <div class="status" id="status"></div>
+    <div class="mode-sw"><div data-m="pattern" onclick="setAppMode('pattern')">Pattern</div><div data-m="free" onclick="setAppMode('free')">Free Play</div></div>
     <div class="settings-wrap">
       <div id="audioIcon" style="display:none">
         <svg class="audio-icon-svg active" id="iconWired" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" color="var(--text-dim)"><path d="M3 18v-6a9 9 0 0118 0v6"/><path d="M21 19a2 2 0 01-2 2h-1a2 2 0 01-2-2v-3a2 2 0 012-2h3v5zM3 19a2 2 0 002 2h1a2 2 0 002-2v-3a2 2 0 00-2-2H3v5z"/></svg>
@@ -349,6 +376,33 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
     </div>
     <div id="resultStrip" style="display:none"></div>
     <div id="patContainer"></div>
+  </div>
+</div>
+
+<!-- Free Play: live pocket analyzer (own screen, minimal) -->
+<div id="fpScreen">
+  <div class="fp-top"><h1>Free Play</h1><div class="mode-sw"><div data-m="pattern" onclick="setAppMode('pattern')">Pattern</div><div data-m="free" onclick="setAppMode('free')">Free Play</div></div></div>
+  <div class="fp-read">
+    <div class="fp-ms" id="fpMs">&ndash;</div>
+    <div class="fp-verdict" id="fpVerdict">Press GO and start playing</div>
+    <div class="fp-sub" id="fpSub"></div>
+  </div>
+  <div class="fp-chart-wrap">
+    <span class="fp-axis fp-axis-top">late</span><span class="fp-axis fp-axis-bot">early</span>
+    <canvas id="fpChart"></canvas>
+  </div>
+  <div class="fp-bpm">
+    <div class="fp-step" id="fpBpmDown">&minus;</div>
+    <div><span id="fpBpm">100</span><small>BPM</small></div>
+    <div class="fp-step" id="fpBpmUp">+</div>
+  </div>
+  <div class="fp-chips">
+    <div class="fp-chip" data-g="1" onclick="fpSetGrid(1)">&#9833;</div>
+    <div class="fp-chip" data-g="2" onclick="fpSetGrid(2)">&#9834;</div>
+    <div class="fp-chip" data-g="4" onclick="fpSetGrid(4)">&#9836;</div>
+    <div class="fp-chip" data-g="3" onclick="fpSetGrid(3)">&#9834;&#179;</div>
+    <div class="fp-chip fp-wide" id="fpClick" onclick="fpToggleClick()">Click on</div>
+    <div class="fp-chip fp-wide" id="fpTol" onclick="fpCycleTol()">&plusmn;10 ms</div>
   </div>
 </div>
 
@@ -487,7 +541,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
       <div class="tr-btn btn-go" id="btnGo" onclick="handleGo()"><div class="btn-go-inner">GO</div></div>
       <div class="tr-btn btn-stop" id="btnStop" onclick="handleStop()" style="display:none">STOP</div>
     </div>
-    <div class="action-btn" onclick="openSettingsPanel('metro')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22l3-18h6l3 18H6z"/><line x1="12" y1="4" x2="8" y2="10"/><line x1="10" y1="22" x2="14" y2="22"/></svg></div>
+    <div class="action-btn" id="btnMetro" onclick="openSettingsPanel('metro')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22l3-18h6l3 18H6z"/><line x1="12" y1="4" x2="8" y2="10"/><line x1="10" y1="22" x2="14" y2="22"/></svg></div>
     <div class="action-btn" onclick="openSettingsPanel('help')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
   </div>
   <div class="tr-hint" id="trHint"></div>
@@ -2029,6 +2083,7 @@ function setTol(v) {
   document.querySelectorAll('#tolLevels .grid-pill').forEach(function(p) {
     p.classList.toggle('active', parseInt(p.dataset.tol) === tolMs);
   });
+  if (document.getElementById('fpTol')) { fpSyncUI(); fpReadout(); fpDraw(); }
   // Re-judge the results already on screen
   var strip = document.getElementById('resultStrip');
   if (!isPlaying && sessH.length && strip && strip.style.display !== 'none') showResultStrip();
@@ -3210,15 +3265,230 @@ function isCalibrated() {
 }
 
 async function handleGo() {
-  if (isPlaying) return;
+  if (isPlaying || fp.running) return;
   if (!(await ensureInit())) return;
   // Re-check the output route right before starting so the session runs with
   // the correct latency profile (enumerateDevices is a few ms).
   await applyAutoRoute();
   if (!isCalibrated()) { pendingGo = true; startCalib(); return; }
-  startMetro();
+  startForMode();
 }
-function handleStop() { if (!isPlaying) return; stopMetro(); }
+function startForMode() { if (appMode === 'free') fpStart(); else startMetro(); }
+function handleStop() {
+  if (fp.running) { fpStop(); return; }
+  if (!isPlaying) return;
+  stopMetro();
+}
+
+/* ═══════════════════════════════════════════
+   FREE PLAY — live pocket analyzer
+   ═══════════════════════════════════════════
+   No written pattern: every hit is measured against the nearest point of a
+   grid (quarter / 8th / 16th / triplet) anchored to the click. A hit more
+   than half a grid step off is judged against the neighbouring point —
+   inherent to free play, and wide enough in practice (±37ms at 16ths/100).
+   Click off = one bar of count-in, then silence: the grid keeps running. */
+var appMode = 'pattern';
+var fp = { running: false, grid: 4, click: true, beat: 0.6, step: 0.15, t0: 0,
+           nextClick: 0, clickIdx: 0, det: null, offs: [], hits: [], sched: null, poll: null, raf: null };
+var FP_SPAN = 6;    // seconds of history in the chart
+var FP_ROLL = 8;    // hits in the rolling readout
+
+function setAppMode(m) {
+  if (m === appMode && document.body.dataset.mode === m) return;
+  if (isPlaying) stopMetro();
+  if (fp.running) fpStop();
+  appMode = m;
+  document.body.dataset.mode = m;
+  localStorage.setItem('tt_mode', m);
+  document.querySelectorAll('.mode-sw div').forEach(function(d) { d.classList.toggle('on', d.dataset.m === m); });
+  document.getElementById('fpScreen').classList.toggle('show', m === 'free');
+  document.getElementById('btnMetro').style.display = m === 'free' ? 'none' : '';
+  if (m === 'free') { fpSyncUI(); fpSizeChart(); fpDraw(); }
+}
+
+function fpSyncUI() {
+  document.getElementById('fpBpm').textContent = bpm;
+  document.querySelectorAll('#fpScreen .fp-chip[data-g]').forEach(function(c) {
+    c.classList.toggle('on', parseInt(c.dataset.g) === fp.grid);
+  });
+  var ck = document.getElementById('fpClick');
+  ck.textContent = fp.click ? 'Click on' : 'Click off';
+  ck.classList.toggle('on', fp.click);
+  document.getElementById('fpTol').textContent = '\u00b1' + tolMs + ' ms';
+}
+
+function fpSetGrid(g) {
+  fp.grid = g; localStorage.setItem('tt_fpGrid', g);
+  fpSyncUI(); fpReanchor();
+}
+function fpToggleClick() {
+  fp.click = !fp.click; localStorage.setItem('tt_fpClick', fp.click ? '1' : '0');
+  fpSyncUI();
+}
+function fpCycleTol() {
+  var levels = [30, 20, 10, 5];
+  var i = levels.indexOf(tolMs);
+  setTol(levels[(i + 1) % levels.length]); // Easy → Intermediate → Advanced → Extreme → Easy
+}
+function fpSetBpm(v) {
+  setBpm(Math.max(20, Math.min(300, v)));
+  fpSyncUI(); fpReanchor();
+}
+
+// Tempo or grid changed while running: restart the grid at the next click.
+// Click off replays the one-bar count-in so you hear the new tempo.
+function fpReanchor() {
+  if (!fp.running) return;
+  fp.beat = 60 / bpm; fp.step = fp.beat / fp.grid;
+  fp.t0 = fp.nextClick; fp.clickIdx = 0;
+}
+
+async function fpStart() {
+  if (fp.running) return;
+  if (!(await primeAudio(0.03))) return;
+  fp.beat = 60 / bpm; fp.step = fp.beat / fp.grid;
+  fp.t0 = audioCtx.currentTime + 0.25;
+  fp.nextClick = fp.t0; fp.clickIdx = 0;
+  fp.det = makeHitDetector(); fp.offs = []; fp.hits = [];
+  clickBlank = [];
+  fp.running = true;
+  if (masterGain) { masterGain.gain.cancelScheduledValues(0); masterGain.gain.setValueAtTime(1, audioCtx.currentTime); }
+  if ('wakeLock' in navigator) navigator.wakeLock.request('screen').then(function(l) {
+    wakeLock = l; l.addEventListener('release', function() { wakeLock = null; });
+  }).catch(function() {});
+  document.getElementById('btnGo').style.display = 'none';
+  document.getElementById('btnStop').style.display = '';
+  fpReadout();
+
+  fp.sched = setInterval(function() {
+    if (!fp.running) return;
+    var now = audioCtx.currentTime;
+    // After a throttled/background stretch, skip missed clicks instead of bursting them
+    if (fp.nextClick < now - 0.05) {
+      fp.clickIdx = Math.ceil((now - fp.t0) / fp.beat);
+      fp.nextClick = fp.t0 + fp.clickIdx * fp.beat;
+    }
+    while (fp.nextClick < now + LA / 1000) {
+      if (fp.click || fp.clickIdx < tsTop) playClick(fp.nextClick, fp.clickIdx % tsTop === 0);
+      fp.clickIdx++;
+      fp.nextClick = fp.t0 + fp.clickIdx * fp.beat;
+    }
+  }, SI);
+
+  fp.poll = setInterval(function() {
+    try {
+      if (!fp.running || !analyser) return;
+      if (audioCtx.state === 'suspended') { audioCtx.resume().catch(function() {}); return; }
+      var now = audioCtx.currentTime, stepMs = fp.step * 1000;
+      if (clickBlank.length > 64) clickBlank = clickBlank.filter(function(t) { return t > now - 0.2; });
+      var lockout = Math.max(MR, Math.min(50, stepMs * 0.5));
+      var hold = Math.max(MR + 10, Math.min(ML, stepMs * 0.8));
+      var t = detPoll(fp.det, blankedSens(now, clickBlank), lockout, hold);
+      if (t !== null) fpHit(t);
+    } catch(e) {}
+  }, 4);
+
+  (function frame() {
+    if (!fp.running) return;
+    fpDraw();
+    fp.raf = requestAnimationFrame(frame);
+  })();
+}
+
+function fpStop() {
+  fp.running = false;
+  if (fp.sched) { clearInterval(fp.sched); fp.sched = null; }
+  if (fp.poll) { clearInterval(fp.poll); fp.poll = null; }
+  if (fp.raf) { cancelAnimationFrame(fp.raf); fp.raf = null; }
+  if (masterGain) masterGain.gain.setValueAtTime(0, audioCtx.currentTime); // silence queued clicks
+  clickBlank = [];
+  if (wakeLock) { wakeLock.release(); wakeLock = null; }
+  document.getElementById('btnStop').style.display = 'none';
+  document.getElementById('btnGo').style.display = '';
+  fpReadout();
+  fpDraw(); // freeze the chart where it stopped
+}
+
+function fpHit(t) {
+  var comp = t + latMs / 1000; // same latency compensation as Pattern mode
+  if (comp < fp.t0 - fp.step / 2) return; // before the grid starts
+  var k = Math.round((comp - fp.t0) / fp.step);
+  var off = (comp - (fp.t0 + k * fp.step)) * 1000;
+  fp.offs.push(off);
+  fp.hits.push({ t: comp, off: off });
+  while (fp.hits.length && fp.hits[0].t < comp - FP_SPAN - 1) fp.hits.shift();
+  fpReadout();
+}
+
+function fpReadout() {
+  var ms = document.getElementById('fpMs'), vd = document.getElementById('fpVerdict'), sub = document.getElementById('fpSub');
+  var o = fp.offs;
+  if (!o.length) {
+    ms.innerHTML = '&ndash;'; ms.style.color = '';
+    vd.textContent = fp.running ? 'Listening\u2026' : 'Press GO and start playing'; vd.style.color = '';
+    sub.textContent = '';
+    return;
+  }
+  var recent = o.slice(-FP_ROLL);
+  var avg = recent.reduce(function(a, b) { return a + b; }, 0) / recent.length;
+  var r = Math.round(avg);
+  var col, verdict;
+  if (Math.abs(avg) <= Math.max(2, tolMs / 2)) { col = 'var(--green)'; verdict = 'In the pocket'; }
+  else if (avg < 0) { col = 'var(--red)'; verdict = 'Rushing'; }
+  else { col = 'var(--blue)'; verdict = 'Dragging'; }
+  ms.innerHTML = (r > 0 ? '+' : r < 0 ? '\u2212' : '') + Math.abs(r) + '<small>ms</small>';
+  ms.style.color = col;
+  vd.textContent = verdict; vd.style.color = col;
+  var m = o.reduce(function(a, b) { return a + b; }, 0) / o.length;
+  var sd = Math.sqrt(o.reduce(function(a, b) { return a + (b - m) * (b - m); }, 0) / o.length);
+  var onT = Math.round(o.filter(function(x) { return Math.abs(x) <= tolMs; }).length / o.length * 100);
+  sub.textContent = onT + '% on time \u00b7 \u03C3 ' + Math.round(sd) + ' ms \u00b7 ' + o.length + ' hits';
+}
+
+function fpSizeChart() {
+  var c = document.getElementById('fpChart');
+  var dpr = window.devicePixelRatio || 1;
+  c.width = Math.max(1, Math.round(c.clientWidth * dpr));
+  c.height = Math.max(1, Math.round(c.clientHeight * dpr));
+}
+
+function fpDraw() {
+  var c = document.getElementById('fpChart');
+  if (!c || appMode !== 'free') return;
+  var x = c.getContext('2d'), W = c.width, H = c.height, dpr = window.devicePixelRatio || 1;
+  x.clearRect(0, 0, W, H);
+  var range = Math.max(15, tolMs * 3);   // same scale rule as the Pattern-mode dots
+  var mid = H / 2, yPer = (H / 2 - 8 * dpr) / range;
+  // On-time band and centre line
+  x.fillStyle = 'rgba(34,197,94,0.10)';
+  x.fillRect(0, mid - tolMs * yPer, W, tolMs * 2 * yPer);
+  x.fillStyle = 'rgba(232,232,236,0.25)';
+  x.fillRect(0, mid - 0.5 * dpr, W, dpr);
+  if (!audioCtx) return;
+  var now = fp.running ? audioCtx.currentTime : (fp.hits.length ? fp.hits[fp.hits.length - 1].t + 0.3 : audioCtx.currentTime);
+  var t0 = now - FP_SPAN;
+  function tx(t) { return (t - t0) / FP_SPAN * W; }
+  // Beat lines, bar lines stronger
+  if (fp.beat > 0 && fp.t0) {
+    var n0 = Math.ceil((t0 - fp.t0) / fp.beat);
+    for (var n = n0; fp.t0 + n * fp.beat <= now; n++) {
+      if (n < 0) continue;
+      var bx = tx(fp.t0 + n * fp.beat);
+      x.fillStyle = n % tsTop === 0 ? 'rgba(232,232,236,0.22)' : 'rgba(232,232,236,0.07)';
+      x.fillRect(bx, 0, (n % tsTop === 0 ? 1.5 : 1) * dpr, H);
+    }
+  }
+  // Hits: late up, early down
+  fp.hits.forEach(function(h) {
+    if (h.t < t0) return;
+    var cl = Math.max(-range, Math.min(range, h.off));
+    x.beginPath();
+    x.arc(tx(h.t), mid - cl * yPer, 4.5 * dpr, 0, Math.PI * 2);
+    x.fillStyle = Math.abs(h.off) <= tolMs ? '#22c55e' : (h.off < 0 ? '#ef4444' : '#3b82f6');
+    x.fill();
+  });
+}
 
 function playCountClick(t) {
   if (!audioCtx) return;
@@ -3817,6 +4087,7 @@ function updateCalThMarker() {
 
 async function startCalib() {
   if (isPlaying) stopMetro();
+  if (fp.running) fpStop();
   if (!(await ensureInit())) return;
   // Calibrate against the route that's actually active — otherwise the value
   // lands under the wrong mode key.
@@ -3976,7 +4247,7 @@ function analyzeCalib() {
 function applyCalib() {
   var shouldGo = pendingGo;
   latMs = cDet; document.getElementById('latIn').value = latMs; saveLat(); closeCalib();
-  if (shouldGo) startMetro();
+  if (shouldGo) startForMode();
 }
 
 function retryCalib() {
@@ -4402,6 +4673,22 @@ function adjTSPop(which, d) {
   setClickMute(clickMute);
   setClickMutePct(clickMutePct);
   setTol(localStorage.getItem('tt_tol') || 10);
+  var sFG = parseInt(localStorage.getItem('tt_fpGrid'));
+  if ([1, 2, 3, 4].indexOf(sFG) >= 0) fp.grid = sFG;
+  fp.click = localStorage.getItem('tt_fpClick') !== '0';
+  // Tempo buttons: tap = ±1, hold = repeat
+  [['fpBpmDown', -1], ['fpBpmUp', 1]].forEach(function(b) {
+    var el = document.getElementById(b[0]), tmr = null, rep = null;
+    function stop() { clearTimeout(tmr); clearInterval(rep); tmr = rep = null; }
+    el.addEventListener('pointerdown', function(e) {
+      e.preventDefault();
+      fpSetBpm(bpm + b[1]);
+      tmr = setTimeout(function() { rep = setInterval(function() { fpSetBpm(bpm + b[1]); }, 70); }, 400);
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function(ev) { el.addEventListener(ev, stop); });
+  });
+  window.addEventListener('resize', function() { if (appMode === 'free') { fpSizeChart(); fpDraw(); } });
+  setAppMode(localStorage.getItem('tt_mode') === 'free' ? 'free' : 'pattern');
   setGridSub(gridSub, true);
   // Populate loop selector
   var loopSelEl = document.getElementById('loopSel');
