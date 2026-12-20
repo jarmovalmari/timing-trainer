@@ -47,3 +47,11 @@
 - The page now has `<meta name="tt-build">`; on open/return it fetches itself fresh and reloads once if the
   build differs. This only works if the number changes.
 - **Rule**: Bump `tt-build` (date.N) in index.html in every commit that will be pushed. The build shows in Help.
+
+### Timing curves must show the grouping, not the outliers
+- User: the Free Play bell curve was "very wide" even when their grouping was tight. Width came from plain
+  mean/σ, so one stray hit among 12 (or a few per session) roughly tripled σ and shifted the centre
+- Now `fpCore()` keeps hits within median ± 3 robust σ (MAD) and the curves, centre line, big number and σ
+  are computed from those; strays are only counted ("(n strays)"). On-time % still counts every hit
+- **Rule**: Any "how am I playing" summary (average, spread, curve) uses robust core statistics, never raw
+  mean/σ. Test it with a tight group plus a few wild hits

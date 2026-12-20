@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="tt-build" content="2026-12-19.3">
+<meta name="tt-build" content="2026-12-20.1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Timing Trainer</title>
@@ -3881,6 +3881,24 @@ function fpAdd(cat, off, silent) {
   if (silent) { a.gN++; a.gS += off; } else { a.wN++; a.wS += off; }
   fp.last[cat] = { off: off, silent: silent };
 }
+/* Your grouping, without the strays. Median ± 3 robust σ (MAD-based) marks
+   the core; a few wild hits no longer shift the average or blow up σ, so a
+   tight grouping shows as a tight curve. Returns mean/σ of the core hits,
+   the core itself, and how many hits were left out. */
+function fpCore(offs) {
+  var n = offs.length;
+  if (!n) return { m: 0, sd: 0, core: [], out: 0 };
+  var s = offs.slice().sort(function(p, q) { return p - q; });
+  var med = n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+  var dev = s.map(function(v) { return Math.abs(v - med); }).sort(function(p, q) { return p - q; });
+  var mad = n % 2 ? dev[(n - 1) / 2] : (dev[n / 2 - 1] + dev[n / 2]) / 2;
+  var lim = Math.max(3 * 1.4826 * mad, 3);
+  var core = s.filter(function(v) { return Math.abs(v - med) <= lim; });
+  var m = 0, ss = 0;
+  core.forEach(function(v) { m += v; }); m /= core.length;
+  core.forEach(function(v) { ss += (v - m) * (v - m); });
+  return { m: m, sd: Math.sqrt(ss / core.length), core: core, out: n - core.length };
+}
 function fpRecount() { // precision window changed
   FP_CATS.forEach(function(c) {
     var a = fp.stats[c]; a.onT = 0;
@@ -3940,7 +3958,6 @@ function fpReadout() {
     return;
   }
   var onT = Math.round(a.onT / a.n * 100);
-  var mean = a.s / a.n, sd = Math.sqrt(Math.max(0, a.ss / a.n - mean * mean));
 
   // No click: tempo is the headline. Judged by how far you'd drift per bar.
   if (fpTracking()) {
@@ -3957,12 +3974,8 @@ function fpReadout() {
     return;
   }
 
-  // Live: rolling average of the last few hits. Stopped: the whole session.
-  var shown = mean;
-  if (fp.running) {
-    var recent = a.offs.slice(-FP_ROLL);
-    shown = recent.reduce(function(s, v) { return s + v; }, 0) / recent.length;
-  }
+  // Live: the last few hits. Stopped: the whole session. Strays left out of both.
+  var cs = fpCore(fp.running ? a.offs.slice(-FP_ROLL) : a.offs), shown = cs.m;
   if (Math.abs(shown) <= Math.max(2, tolMs / 2)) setV('var(--green)', 'In the pocket');
   else if (shown < 0) setV('var(--red)', 'Rushing');
   else setV('var(--blue)', 'Dragging');
@@ -3972,7 +3985,9 @@ function fpReadout() {
   if (fp.cm.on && a.gN) {
     sub.textContent = 'with click ' + (a.wN ? sg(a.wS / a.wN) : '\u2013') + ' ms \u00b7 in the gap ' + sg(a.gS / a.gN) + ' ms \u00b7 ' + onT + '% on time';
   } else {
-    sub.textContent = (fp.running ? '' : 'session \u00b7 ') + onT + '% on time \u00b7 \u03C3 ' + Math.round(sd) + ' ms \u00b7 ' + a.n + ' hits';
+    var all = fp.running ? fpCore(a.offs.slice(-FP_LIVE_N)) : cs; // live σ = the live curve's width
+    sub.textContent = (fp.running ? '' : 'session \u00b7 ') + onT + '% on time \u00b7 \u03C3 ' + Math.round(all.sd) + ' ms \u00b7 ' + a.n + ' hits' +
+      (all.out ? ' (' + all.out + ' stray' + (all.out > 1 ? 's' : '') + ')' : '');
   }
 }
 
@@ -4027,11 +4042,11 @@ function fpDraw() {
     for (var i = 0; i < NPTS; i++) { var v = -range + 2 * range * i / (NPTS - 1); d[i] = Math.exp(-0.5 * (v - m) * (v - m) / (sd * sd)); }
     return d;
   }
-  // Kernel density of the whole session; pre-binned so cost doesn't grow with session length
+  // Kernel density of the session's core hits; pre-binned so cost doesn't grow with session length
   function kde(offs, sd) {
     var bw = 0.5, nb = Math.ceil(2 * range / bw), bins = new Array(nb).fill(0);
     for (var i = 0; i < offs.length; i++) bins[Math.max(0, Math.min(nb - 1, Math.floor((offs[i] + range) / bw)))]++;
-    var h = Math.max(1.2, 1.06 * sd * Math.pow(offs.length, -0.2)), d = new Array(NPTS).fill(0);
+    var h = Math.max(0.8, 0.9 * sd * Math.pow(offs.length, -0.2)), d = new Array(NPTS).fill(0);
     for (var b = 0; b < nb; b++) {
       if (!bins[b]) continue;
       var bc = -range + (b + 0.5) * bw;
@@ -4070,8 +4085,8 @@ function fpDraw() {
     if (!a.n) return;
 
     if (results) {
-      var m = a.s / a.n, sd = Math.sqrt(Math.max(0, a.ss / a.n - m * m)), col = rgb(m);
-      drawCurve(kde(a.offs, sd), y0, col, dim);
+      var cs = fpCore(a.offs), m = cs.m, sd = cs.sd, col = rgb(m);
+      drawCurve(kde(cs.core, sd), y0, col, dim);
       x.fillStyle = 'rgba(232,232,236,' + 0.9 * dim + ')';
       x.fillRect(px(m) - dpr, y0 + laneH * 0.1, 2 * dpr, laneH * 0.76);
       x.font = (10 * dpr) + 'px "JetBrains Mono", monospace';
@@ -4080,10 +4095,8 @@ function fpDraw() {
       var mr = Math.round(m);
       x.fillText((mr > 0 ? '+' : '') + mr + ' ms \u00b7 \u03C3' + Math.round(sd) + ' \u00b7 ' + Math.round(a.onT / a.n * 100) + '%', x1, y0 + laneH * 0.18);
     } else {
-      var rec = a.offs.slice(-FP_LIVE_N), rm = 0, rs = 0;
-      rec.forEach(function(v) { rm += v; }); rm /= rec.length;
-      rec.forEach(function(v) { rs += (v - rm) * (v - rm); }); rs = Math.sqrt(rs / rec.length);
-      if (rec.length >= 2) drawCurve(gaussDens(rm, Math.max(1.5, rs)), y0, rgb(rm), dim);
+      var lc = fpCore(a.offs.slice(-FP_LIVE_N));
+      if (lc.core.length >= 2) drawCurve(gaussDens(lc.m, Math.max(1, lc.sd)), y0, rgb(lc.m), dim);
       // Latest hit: a thin tick on the lane's baseline
       var L = fp.last[cat];
       if (L) {
