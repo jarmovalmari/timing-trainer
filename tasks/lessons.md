@@ -55,3 +55,17 @@
   are computed from those; strays are only counted ("(n strays)"). On-time % still counts every hit
 - **Rule**: Any "how am I playing" summary (average, spread, curve) uses robust core statistics, never raw
   mean/σ. Test it with a tight group plus a few wild hits
+
+### Curves: height = how many hits landed there, never normalised to the peak
+- User: curves still "very wide", live looked all over the place while the result said in the pocket.
+  Each curve was scaled to full lane height, so a loose grouping looked as big as a tight one, and a
+  fitted Gaussian showed a guess instead of the hits
+- **Rule**: Show distributions as a density of the actual hits on one fixed scale (share of hits),
+  same scale live and after STOP, so tight = tall + narrow and loose = low + flat
+
+### "The visual is wide" can be the measurement — test the whole pipeline, with flams
+- Detector-only tests (σ 0.1 ms) hid that a snare + hi-hat a few ms apart gave the snare the hat's
+  time (σ 5.8 ms in a groove). Real drummers never hit two drums at exactly the same instant
+- **Rule**: Verify timing changes with a synthetic GROOVE through detector → recognition → per-drum
+  timing, drums with independent human offsets, ringing drums and a cymbal wash; report σ and 5–95%
+  span per drum, phantom hits, false labels — compared with the live build

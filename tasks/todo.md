@@ -195,3 +195,60 @@ Browser, synthetic hits through a real AnalyserNode:
 - Browser groove (hat on time, kick +12, snare −10): Kick +12.5, Snare −8.9, Backbeat −8.9,
   Hat +0.8 — all within ~1 ms of plan. Console clean.
 - Untested on real hardware: accuracy depends on the user's kit/mic/room — the trainer reports it.
+
+# Free Play — phase 5: honest curves, timing audit, ride + toms, practice lanes
+
+User: curves still wide and in conflict with the latest-hit tick; live looked "all over the place"
+while the session average said "in the pocket". Height should show how many hits landed there.
+Check the detector. Add ride and up to 4 optional toms; add/remove sources; only show relevant lanes.
+
+## Findings (simulation, before changes)
+- Detector alone: kick/snare/hat/tom σ 0.1–0.2 ms — fine. Ride: 11/62 missed (wash masks rises).
+- Full pipeline, groove with human flams (σ 6 ms per drum): snare error σ 5.8 ms, 5–95% span 25 ms.
+  Cause: a combined snare+hat recognised as "snare" only took the shared (earliest = hat) onset.
+  Timing every recognised drum in its own band → snare σ 1.1 ms, span 3 ms.
+- Chrome: analyser buffer and currentTime agree 1498/1500 polls. iOS Safari untested (no Xcode).
+
+## Plan
+- [x] A. Curves: kernel density with a fixed narrow kernel, height = share of hits (not normalised to
+      the peak) on one fixed scale for live and results → tight = tall + narrow, spread = low + flat;
+      the latest hit is part of the live curve, so curve and tick can't disagree
+- [x] B1. Per-drum band timing for every recognised drum (also single-label hits)
+- [x] B2. Ride: detect strikes inside the wash (verify with synthetic ride grooves)
+- [x] C1. Kit generalised: hat, ride, tom 1–4, snare, kick (notation order); classes from what was
+      learned; ≤3 instruments per hit; raw training snippets stored so delays/ranges can be rebuilt
+      when instruments are added (kit v4 → one relearn)
+- [x] C2. Kit panel: per instrument show/hide (practice lanes), learn/relearn, remove (ride/toms);
+      + Ride, + Tom (max 4); learn all unlearned in sequence; recognition test shown
+- [x] C3. Lanes = shown + learned instruments in notation order, chart height grows with lanes;
+      focus row built from shown instruments (All · Kick · Snare · Hat · Ride · Toms · Backbeat)
+- [x] Verify: synthetic kits with ride + 4 toms (recognition, timing), browser screenshots, push
+
+## Review — phase 5
+Synthetic groove through the whole pipeline (detector → recognition → per-drum timing), drums played
+with independent human offsets. Error of what the app reports, σ (5–95% span):
+| | before (live build) | after |
+|---|---|---|
+| snare, flams σ6 | 5.8 ms (25 ms) | 0.35 ms (0.9 ms) |
+| kick, flams σ6 | 0.7 ms | 0.8 ms |
+| hat, flams σ6 | 1.2 ms (3.7 ms) | 0.4 ms (0.5 ms) |
+| ride groove | n/a — misses/early | 0.66 ms (0.8 ms), 0 phantom hits |
+| 8-piece kit | n/a | toms ≤0.4 ms, snare 0.5, kick 2.0 (5.0) |
+Root causes found and fixed:
+- Detector took the biggest attack within 15 ms → a hi-hat 5–10 ms after a snare stole the snare's
+  onset. Now: first rise, its own peak, halfway from the pre-hit level.
+- Single-label hits used the shared onset → when an unrecognised hat started first, the snare took
+  the hat's time. Now every recognised drum is timed in its band (kept at the shared onset unless
+  the band clearly disagrees, by > 3× that band's training wander).
+- Halfway-from-zero thresholds fired early in a ride's wash; low bands still ringing (floor tom,
+  last kick) read late → baseline-relative thresholds; low ringing bands fall back to the onset.
+- Phantom hits: kick + floor tom beating re-triggered the level path (27 phantoms) and ride wash
+  re-triggered the attack path (10) → ring-like level envelope, attack vs its 30 ms maximum → 0.
+- False kick on hats (previous kick still ringing) 15 → 1: the ring before the hit is subtracted
+  from the fingerprint (analyser buffer 4096 → 8192 to reach it).
+Detector regression suite (old scenarios): 0 doubles everywhere; click-less kick 8ths@140 now
+misses 2/51 (live build: 6/51). Real AnalyserNode in Chrome: 35/35, 0 phantoms, jitter 0.10 ms.
+Chrome: analyser buffer vs currentTime in step 1498/1500 polls. iOS Safari not measured (no Xcode).
+UI verified in the browser (desktop, 390×844, 375×667): kit panel add/remove/show/learn (synthetic
+hits through kitAddHit; 8 drums stored = 545 KB), lanes in notation order, focus row incl. Toms,
+live + results curves, old-kit relearn notice. 0.29 ms per hit with 8 drums. Console clean.
