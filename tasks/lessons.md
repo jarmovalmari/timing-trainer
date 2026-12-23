@@ -69,3 +69,10 @@
 - **Rule**: Verify timing changes with a synthetic GROOVE through detector → recognition → per-drum
   timing, drums with independent human offsets, ringing drums and a cymbal wash; report σ and 5–95%
   span per drum, phantom hits, false labels — compared with the live build
+
+### Recognition tests need sympathetic sound, and "also heard" counts as wrong
+- User: the bass drum also triggers the snare. The synthetic kick had no snare-wire rattle and the
+  self-test passed a kick labelled kick+snare, so it scored 100%
+- **Rule**: Simulate drums that set each other off (rattle, phone mic, hits softer/harder than the
+  learned ones), score extra labels as errors, and compare with the live build on fresh random hits
+- **Rule**: When recognising more hits, recheck timing spread: a drum that can't be timed is better left out

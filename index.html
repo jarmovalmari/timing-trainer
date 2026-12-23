@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="tt-build" content="2026-12-20.2">
+<meta name="tt-build" content="2026-12-23.1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Timing Trainer</title>
@@ -28,6 +28,14 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 
 /* BPM */
 .bpm-display { text-align:center; padding:4px 0 0; cursor:pointer; user-select:none; -webkit-user-select:none; position:relative; }
+/* press and move up/down (touch-action: the page must not scroll instead) */
+.bpm-drag { touch-action:none; cursor:ns-resize; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+.bpm-drag::after { content:'\2195\FE0E'; font-family:'JetBrains Mono',monospace; color:var(--text-dim); opacity:.6; }
+.bpm-drag.drag::after { color:var(--accent); opacity:1; }
+.bpm-display.bpm-drag::after { position:absolute; left:calc(50% + 88px); top:50%; transform:translateY(-50%); font-size:20px; }
+#fpBpmBox { padding:8px 14px; margin:-8px 0; }
+#fpBpmBox::after { font-size:15px; margin-left:8px; }
+#fpBpmBox.drag { color:var(--accent); }
 .bpm-value { font-family:'JetBrains Mono',monospace; font-size:88px; font-weight:800; line-height:1; letter-spacing:-6px; color:var(--accent); }
 .bpm-input { font-family:'JetBrains Mono',monospace; font-size:88px; font-weight:800; line-height:1; letter-spacing:-6px; color:var(--accent); background:none; border:none; border-bottom:2px solid var(--accent); outline:none; text-align:center; width:4ch; padding:0; -moz-appearance:textfield; }
 .bpm-input::-webkit-outer-spin-button, .bpm-input::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
@@ -432,7 +440,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
   </div>
   <div class="fp-bpm">
     <div class="fp-step" id="fpBpmDown">&minus;</div>
-    <div><span id="fpBpm">100</span><small>BPM</small></div>
+    <div id="fpBpmBox"><span id="fpBpm">100</span><small>BPM</small></div>
     <div class="fp-step" id="fpBpmUp">+</div>
   </div>
   <div class="fp-focus" id="fpFocus">
@@ -2260,7 +2268,7 @@ function updateSliderFill(el) { var pct = (el.value - el.min) / (el.max - el.min
 function setBpm(v) { bpm = v; var sl = document.getElementById('bpmSlider'); sl.value = v; document.getElementById('bpmVal').textContent = bpm; updateSliderFill(sl); }
 
 /* BPM tap tempo + direct input */
-var _tapTimes = [], _tapTimeout = null, _bpmEditing = false, _bpmOpenTimer = null;
+var _tapTimes = [], _tapTimeout = null, _bpmEditing = false;
 
 function handleBpmTap(tapTime) {
   if (_bpmEditing) return;
@@ -2289,8 +2297,60 @@ function handleBpmTap(tapTime) {
   }, 2000);
 }
 
+/* Press the tempo and move up/down to change it. Slow moves are fine (4px per
+   BPM), fast ones cover more ground. o: { set(v), end() after a drag,
+   tap(time), hold() released after a long press without moving }. */
+function bpmDrag(el, o) {
+  var id = null, y0, y, t, t0, val, moved;
+  function finish(e, ok) {
+    if (id === null || e.pointerId !== id) return;
+    id = null; el.classList.remove('drag');
+    if (moved) { if (o.end) o.end(); }
+    else if (ok && e.timeStamp - t0 >= 400) { if (o.hold) o.hold(); }
+    else if (ok && o.tap) o.tap(t0);
+  }
+  el.classList.add('bpm-drag');
+  el.addEventListener('pointerdown', function(e) {
+    if (id !== null || _bpmEditing || e.button > 0) return;
+    id = e.pointerId; y0 = y = e.clientY; t = t0 = e.timeStamp; val = bpm; moved = false;
+    try { el.setPointerCapture(id); } catch (err) {}
+    el.classList.add('drag');
+  });
+  el.addEventListener('pointermove', function(e) {
+    if (e.pointerId !== id) return;
+    if (!moved) {
+      if (Math.abs(e.clientY - y0) < 6) return; // a finger is never quite still
+      moved = true; y = e.clientY; t = e.timeStamp;
+      return;
+    }
+    var dy = y - e.clientY, speed = Math.abs(dy) / Math.max(1, e.timeStamp - t); // px/ms
+    y = e.clientY; t = e.timeStamp;
+    val = Math.max(20, Math.min(300, val + dy * Math.min(1, 0.25 + 0.4 * Math.max(0, speed - 0.3))));
+    var v = Math.round(val);
+    if (v !== bpm) o.set(v);
+  });
+  el.addEventListener('pointerup', function(e) { finish(e, true); });
+  el.addEventListener('pointercancel', function(e) { finish(e, false); });
+  el.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+}
+
+/* Tempo changed while the pattern is playing */
+function bpmChanged() {
+  if (!isPlaying) return;
+  if (!inCountOff) { restartMetro(); return; }
+  // Restart count-off at new tempo via proper stop/start
+  _restarting = true;
+  var savedH = sessH.slice();
+  var savedStart = sessStart;
+  var savedBpm = sessBpm;
+  stopMetro();
+  _restarting = false;
+  sessH = savedH; sessStart = savedStart; sessBpm = savedBpm;
+  startMetro(false);
+}
+
 /* Prepare a hidden BPM input & focus it (must be called in user gesture for mobile keyboard).
-   Returns the input element. Call revealBpmInput(inp) after long-press threshold. */
+   Returns the input element, to be shown with revealBpmInput(inp). */
 function prepareBpmInput() {
   var display = document.getElementById('bpmDisplay');
   var inp = document.createElement('input');
@@ -3656,7 +3716,7 @@ function kitCapture(onset, bufTime) {
   var e = kitFeatures(micData, start, sr);
   if (start >= KIT_N) {
     var pre = kitFeatures(micData, start - KIT_N, sr);
-    for (var b = 0; b < e.length; b++) e[b] = Math.max(0, e[b] - 0.8 * pre[b]);
+    for (var b = 0; b < e.length; b++) e[b] = Math.max(0, e[b] - pre[b]);
   }
   return e;
 }
@@ -3819,15 +3879,10 @@ function _ls(x, cols) {
   return w;
 }
 
-// Returns { labels: [...], primary } or null
-function kitClassify(e, model) {
-  model = model || kitModel;
-  if (!model || !e) return null;
+// Best non-negative mix of up to KIT_MIX templates: { sub: [names], w: [weights] } or null
+function kitSolve(e, model) {
   var classes = KIT_ALL.filter(function(c) { return model.T[c]; });
-  if (!classes.length) return null;
-  var x = e.map(function(v, i) { return v * model.scale[i]; });
-  // Non-negative least squares by trying every subset of up to KIT_MIX instruments
-  var best = null;
+  var x = e.map(function(v, i) { return v * model.scale[i]; }), best = null;
   for (var mask = 1; mask < (1 << classes.length); mask++) {
     var sub = classes.filter(function(c, i) { return mask & (1 << i); });
     if (sub.length > KIT_MIX) continue;
@@ -3840,46 +3895,92 @@ function kitClassify(e, model) {
     }
     if (!best || res < best.res) best = { res: res, sub: sub, w: w };
   }
-  if (!best) return null;
-  // An instrument is present when share × dominance ≥ 0.07:
-  //  - share: its part of the hit's total (scaled) energy
-  //  - dominance: its part of the energy in its OWN signature bands (where its
-  //    template is strongest)
-  // Share alone favours broadband sounds (a snare hides a kick in kick+snare);
-  // dominance alone lets tiny leftovers count (a lone snare gets "kick" in the
-  // kick's bands). On synthetic kits the product keeps 96% of true labels and
-  // 2% of false ones.
-  var labels = [], primary = null, pw = 0, detail = [];
-  var tot = best.w.reduce(function(a, v) { return a + v; }, 0);
-  best.sub.forEach(function(c, i) {
-    var T = model.T[c], mx = Math.max.apply(null, T), own = 0, nb = 0;
-    for (var b = 0; b < T.length; b++) {
-      if (T[b] < mx * 0.5) continue;
-      var all = 0; for (var j = 0; j < best.sub.length; j++) all += best.w[j] * model.T[best.sub[j]][b];
-      own += best.w[i] * T[b] / all; nb++;
-    }
-    detail.push({ c: c, share: best.w[i] / tot, dom: own / nb });
-    if ((best.w[i] / tot) * (own / nb) >= 0.07) labels.push(c);
-    if (best.w[i] > pw) { pw = best.w[i]; primary = c; }
-  });
-  if (!labels.length) labels.push(primary);
-  return { labels: labels, primary: primary, detail: detail };
+  return best;
 }
 
-// Feasibility test on the user's own kit: leave-one-out accuracy per instrument,
-// plus synthetic combined hits of every pair (energies add for simultaneous sounds).
+// What each drum sounds like on its own, in terms of the others. A kick rattles
+// the snare wires, so a lone kick always contains "some snare" — how much is
+// measured on its training hits (each left out of its own template):
+//  - spill[p][c]: weight of c found in lone hits of p, relative to p
+//  - ref[c]: c's usual weight when it really is played
+function kitCalibrate(model, samples) {
+  var classes = kitClasses(samples);
+  model.spill = {}; model.ref = {}; model.loo = {};
+  classes.forEach(function(p) {
+    var own = [], rel = {}, loo = model.loo[p] = [];
+    classes.forEach(function(c) { rel[c] = []; });
+    samples[p].forEach(function(v, i) {
+      var held = {}; classes.forEach(function(k) { held[k] = k === p && samples[p].length > 1 ? samples[k].filter(function(_, j) { return j !== i; }) : samples[k]; });
+      var r = kitSolve(v, kitBuild(held)), wp = r ? r.w[r.sub.indexOf(p)] : 0;
+      if (!wp) { loo.push(null); return; }
+      own.push(wp);
+      var q = {};
+      classes.forEach(function(c) { var k = r.sub.indexOf(c); q[c] = c !== p && k >= 0 ? r.w[k] / wp : 0; rel[c].push(q[c]); });
+      loo.push({ r: r, rel: q }); // kept for the self-test
+    });
+    own.sort(function(a, b) { return a - b; });
+    model.ref[p] = own.length ? own[Math.floor(own.length / 2)] : 0;
+    model.spill[p] = {};
+    classes.forEach(function(c) { model.spill[p][c] = c === p || !rel[c].length ? 0 : Math.max.apply(null, rel[c]); });
+  });
+}
+
+// Returns { labels: [...], primary } or null
+var KIT_SPILL = 4;        // a second drum must exceed the usual spill this many times (energy),
+var KIT_SURE = 0.4;       //   or reach this share of its own usual level,
+var KIT_MIN = 0.12;       //   and never be fainter than this share of it
+var KIT_OWN = 0.7;        // ...and make up this much of the sound in its own strongest bands
+                          //   (a hi-hat buried under a snare can be heard but not timed)
+function kitClassify(e, model) {
+  model = model || kitModel;
+  if (!model || !e) return null;
+  return kitPresent(kitSolve(e, model), model);
+}
+// Which drums of a solved mix were really played
+function kitPresent(best, model) {
+  if (!best) return null;
+  var pi = best.w.indexOf(Math.max.apply(null, best.w)), labels = [];
+  best.sub.forEach(function(c, i) {
+    // The strongest drum is there. Any other must be louder than what the rest
+    // of the hit usually spills into it, and stand out where it is strongest.
+    if (i === pi) { labels.push(c); return; }
+    var w = best.w[i], ref = model.ref[c] || 0, spill = 0, gain = 1;
+    best.sub.forEach(function(p, j) {
+      if (j === i) return;
+      spill += model.spill[p][c] * best.w[j];
+      if (model.ref[p]) gain = Math.max(gain, best.w[j] / model.ref[p]); // hard hit: expect more of everything
+    });
+    if (w <= Math.max(KIT_MIN * ref, Math.min(KIT_SPILL * spill, KIT_SURE * ref * gain))) return;
+    var T = model.T[c], top = Math.max.apply(null, T), own = 0, n = 0;
+    T.forEach(function(v, b) {
+      if (v < top / 2) return;
+      var all = 0; best.sub.forEach(function(p, j) { all += best.w[j] * model.T[p][b]; });
+      own += w * v / all; n++;
+    });
+    if (own / n >= KIT_OWN) labels.push(c);
+  });
+  return { labels: labels, primary: best.sub[pi] };
+}
+
+// Feasibility test on the user's own kit: leave-one-out accuracy per instrument
+// (that drum and ONLY that drum recognised — a kick that also reads as snare is
+// a miss), plus synthetic combined hits of every pair (energies add for
+// simultaneous sounds).
 function kitSelfTest(samples) {
   var classes = kitClasses(samples), acc = {}, combo = { ok: 0, n: 0 };
+  var full = kitBuild(samples); kitCalibrate(full, samples);
   classes.forEach(function(c) {
-    var ok = 0, n = samples[c].length;
-    for (var i = 0; i < n; i++) {
-      var held = {}; classes.forEach(function(k) { held[k] = samples[k].filter(function(v, j) { return !(k === c && j === i); }); });
-      var r = kitClassify(samples[c][i], kitBuild(held));
-      if (r && r.primary === c) ok++;
-    }
-    acc[c] = n ? ok / n : 0;
+    var ok = 0, loo = full.loo[c];
+    loo.forEach(function(h, i) {
+      if (!h) return;
+      // Judge this hit by the spill of the OTHER training hits only
+      var sp = Object.assign({}, full.spill), row = sp[c] = {};
+      classes.forEach(function(k) { row[k] = loo.reduce(function(m, o, j) { return o && j !== i ? Math.max(m, o.rel[k]) : m; }, 0); });
+      var r = kitPresent(h.r, { T: full.T, spill: sp, ref: full.ref });
+      if (r && r.labels.length === 1 && r.primary === c) ok++;
+    });
+    acc[c] = loo.length ? ok / loo.length : 0;
   });
-  var full = kitBuild(samples);
   classes.forEach(function(a, ai) {
     classes.slice(ai + 1).forEach(function(b) {
       var A = samples[a], B = samples[b];
@@ -3917,7 +4018,7 @@ function kitRebuild() {
   var s = {};
   kitCfg.inst.forEach(function(c) { if (kitData.samples[c] && kitData.samples[c].length) s[c] = kitData.samples[c]; });
   kitModel = kitBuild(s);
-  if (kitModel) kitDelays(kitModel, kitData.raw || {});
+  if (kitModel) { kitDelays(kitModel, kitData.raw || {}); kitCalibrate(kitModel, s); }
 }
 function kitLearned(c) { return !!(kitData && kitData.samples[c] && kitData.samples[c].length); }
 function kitSaveCfg() { localStorage.setItem('tt_kitCfg', JSON.stringify(kitCfg)); }
@@ -5559,6 +5660,7 @@ function checkForUpdate() {
   kitLoad();
   fp.focus = localStorage.getItem('tt_fpFocus') || 'all';
   fpRenderFocus(); // falls back to All if that lane isn't shown
+  bpmDrag(document.getElementById('fpBpmBox'), { set: fpSetBpm });
   // Tempo buttons: tap = ±1, hold = repeat
   [['fpBpmDown', -1], ['fpBpmUp', 1]].forEach(function(b) {
     var el = document.getElementById(b[0]), tmr = null, rep = null;
@@ -5601,62 +5703,15 @@ function checkForUpdate() {
     bpm = parseInt(e.target.value);
     document.getElementById('bpmVal').textContent = bpm;
     updateSliderFill(e.target);
-    if (isPlaying) {
-      if (inCountOff) {
-        // Restart count-off at new tempo via proper stop/start
-        _restarting = true;
-        var savedH = sessH.slice();
-        var savedStart = sessStart;
-        var savedBpm = sessBpm;
-        stopMetro();
-        _restarting = false;
-        sessH = savedH; sessStart = savedStart; sessBpm = savedBpm;
-        startMetro(false);
-      } else {
-        restartMetro();
-      }
-    }
+    bpmChanged();
   });
-  /* BPM display: tap → tap tempo, long press → direct input */
-  (function() {
-    var bd = document.getElementById('bpmDisplay');
-    var _longPress = null, _primeTimer = null, _didLongPress = false, _pendingInp = null;
-    bd.addEventListener('pointerdown', function(e) {
-      if (_bpmEditing) return;
-      if (e.target.id === 'bpmInp') return;
-      _didLongPress = false;
-      // Delay input creation 150ms so quick taps never trigger keyboard
-      _primeTimer = setTimeout(function() {
-        _primeTimer = null;
-        _pendingInp = prepareBpmInput();
-      }, 150);
-      _longPress = setTimeout(function() {
-        _longPress = null;
-        _didLongPress = true;
-        _tapTimes = [];
-        clearTimeout(_tapTimeout);
-        revealBpmInput(_pendingInp);
-        _pendingInp = null;
-      }, 400);
-    });
-    function cancelLongPress() {
-      if (_primeTimer) { clearTimeout(_primeTimer); _primeTimer = null; }
-      if (_longPress) {
-        clearTimeout(_longPress);
-        _longPress = null;
-        if (_pendingInp) { _pendingInp.remove(); _pendingInp = null; }
-      }
-    }
-    bd.addEventListener('pointerup', cancelLongPress);
-    bd.addEventListener('pointercancel', cancelLongPress);
-    bd.addEventListener('contextmenu', function(e) { e.preventDefault(); });
-    bd.addEventListener('click', function(e) {
-      if (_bpmEditing) return;
-      if (e.target.id === 'bpmInp') return;
-      if (_didLongPress) { _didLongPress = false; return; }
-      handleBpmTap(Date.now());
-    });
-  })();
+  /* BPM display: tap → tap tempo, press + move → drag, long press → type it in */
+  bpmDrag(document.getElementById('bpmDisplay'), {
+    set: setBpm,
+    end: bpmChanged,
+    tap: handleBpmTap,
+    hold: function() { _tapTimes = []; clearTimeout(_tapTimeout); revealBpmInput(prepareBpmInput()); }
+  });
   document.getElementById('sensS').addEventListener('input', function(e) { sens = parseInt(e.target.value); document.getElementById('sensV').textContent = sens; document.getElementById('micTh').style.left = (sens/128*100)+'%'; });
   document.getElementById('winS').addEventListener('input', function(e) { hitWin = parseInt(e.target.value); document.getElementById('winV').textContent = hitWin+'ms'; });
   function syncVol(v) { clickVol = v; document.getElementById('volS').value = v; document.getElementById('volV').textContent = v + '%'; document.getElementById('calVolS').value = v; document.getElementById('calVolV').textContent = v + '%'; saveVol(); }

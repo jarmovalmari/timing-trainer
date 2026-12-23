@@ -252,3 +252,21 @@ Chrome: analyser buffer vs currentTime in step 1498/1500 polls. iOS Safari not m
 UI verified in the browser (desktop, 390×844, 375×667): kit panel add/remove/show/learn (synthetic
 hits through kitAddHit; 8 drums stored = 545 KB), lanes in notation order, focus row incl. Toms,
 live + results curves, old-kit relearn notice. 0.29 ms per hit with 8 drums. Console clean.
+
+# Kick read as snare + drag the tempo (build 2026-12-23.1)
+- [x] Reproduce: benchmark with snare wires rattling on kicks, phone mic, soft learning hits
+- [x] Second drum only counts above the spill measured on the user's own training hits (kitCalibrate)
+- [x] Self-test is strict: a kick that also reads as snare is a miss
+- [x] bpmDrag: press + move up/down on the tempo, both screens; tap = tap tempo, long press = type
+- [x] Verify and push
+
+## Review
+Cause: every kick contains some "snare" (rattling wires, beater click); a fixed 7% share let it through.
+Fresh random hits, harshest setup (phone mic + heavy rattle), live build → new:
+- basic kit: lone kick also read as snare 23% → 0%, kick+hat 13% → 0%; hat found with kick 31% → 58%
+  (phone mic without rattle: 27% → 96%)
+- 8-piece: lone kick 50% → 4%, kick+hat 33% → 0%; false toms/snares on toms mostly gone
+Costs (same setup): snare played exactly with a kick found 100% → 90%; ride with a kick 33% → 8%.
+A hat under a snare is still mostly left out: it can be heard but not timed (KIT_OWN 0.5 let them in
+and widened the hat's 5–95% span 0.5 → 4.6 ms; 0.7 keeps it at 0.5).
+Not relearned: calibration runs on the stored hits. Tested on synthetic drums only.
