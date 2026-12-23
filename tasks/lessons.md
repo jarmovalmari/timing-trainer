@@ -76,3 +76,11 @@
 - **Rule**: Simulate drums that set each other off (rattle, phone mic, hits softer/harder than the
   learned ones), score extra labels as errors, and compare with the live build on fresh random hits
 - **Rule**: When recognising more hits, recheck timing spread: a drum that can't be timed is better left out
+
+### A page without sound is throttled when another window covers it
+- Free Play is safe because its click is audible; a silent mode gets 1 timer tick per second and
+  misses most hits
+- **Rule**: Any mode that listens without playing sound must be driven by a Worker tick (fpTicker),
+  and be tested with the page hidden
+- **Rule**: The built-in browser pane never reports hidden. Use headless Chrome with a second tab in
+  front, and AudioContext sinkId 'none' (without a sound device the audio clock stays at 0)

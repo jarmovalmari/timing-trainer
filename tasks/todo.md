@@ -270,3 +270,26 @@ Costs (same setup): snare played exactly with a kick found 100% → 90%; ride wi
 A hat under a snare is still mostly left out: it can be heard but not timed (KIT_OWN 0.5 let them in
 and widened the hat's 5–95% span 0.5 → 4.6 ms; 0.7 keeps it at 0.5).
 Not relearned: calibration runs on the stored hits. Tested on synthetic drums only.
+
+# Music mode — play along to Spotify (build 2026-12-23.2)
+- [x] Mode plumbing: Pattern | Free | Music, shared screen, no click, no calibration
+- [x] Mic without voice processing; built-in mic instead of a Bluetooth headset's
+- [x] Tempo finder + tracker from the player's hits (musFind, musBeat, musHit)
+- [x] Steady / Speeding up / Slowing down, evenness, tempo strip, session result, half / double time
+- [x] Mic lost to another app is shown; Help section
+- [x] Verify and push
+- [ ] USER: check on the iPhone that Spotify keeps playing after GO
+
+## Review
+Own tracker instead of fpTrack: fpTrack assumes a known tempo and moves at least one step per hit,
+so flams and strays would shift its count.
+Simulated drummers (60 runs per groove and scatter, 60-180 BPM, σ 3/8/12 ms, missed and extra hits):
+- locks in 1-2 bars (median); exact tempo 93% with kit labels, before the snare rule 86%.
+  Rest is nearly all half/double time (hat only 62-65%, funk 16ths 87-90%); wrong tempo 0-5%.
+- Without a learned kit: 83% exact (measured before the snare rule, which needs labels).
+- Steady playing called drifting: 0.2% of hits. 2 BPM/min drift caught in every run, after ~15 s.
+- Pause: always found again. Song change: 98-100%, median 2-3 s. Random noise locked in 7% of runs.
+Whole chain on synthetic audio: 15/15 right tempo, real scatter 6 ms reads 6.3-6.9 (small tom counts noisier).
+Hidden page (headless Chrome): plain timer caught 5 hits in 12 s, worker 42.
+Regression: groove, recognition and detector suites give the same output as the previous build.
+Not verified: real drums, a real microphone in this mode, iPhone + Spotify, Bluetooth mic switch.

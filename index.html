@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="tt-build" content="2026-12-23.1">
+<meta name="tt-build" content="2026-12-23.2">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Timing Trainer</title>
@@ -36,6 +36,9 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 #fpBpmBox { padding:8px 14px; margin:-8px 0; }
 #fpBpmBox::after { font-size:15px; margin-left:8px; }
 #fpBpmBox.drag { color:var(--accent); }
+/* Music mode: the tempo is found, not set */
+body[data-mode="music"] .fp-chip[data-g], body[data-mode="music"] #fpClick, body[data-mode="music"] #fpBpmBox::after { display:none; }
+body[data-mode="music"] #fpBpmBox { cursor:default; touch-action:auto; }
 .bpm-value { font-family:'JetBrains Mono',monospace; font-size:88px; font-weight:800; line-height:1; letter-spacing:-6px; color:var(--accent); }
 .bpm-input { font-family:'JetBrains Mono',monospace; font-size:88px; font-weight:800; line-height:1; letter-spacing:-6px; color:var(--accent); background:none; border:none; border-bottom:2px solid var(--accent); outline:none; text-align:center; width:4ch; padding:0; -moz-appearance:textfield; }
 .bpm-input::-webkit-outer-spin-button, .bpm-input::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
@@ -397,7 +400,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
   <div class="header">
     <h1>Timing Trainer</h1>
     <div class="status" id="status"></div>
-    <div class="mode-sw"><div data-m="pattern" onclick="setAppMode('pattern')">Pattern</div><div data-m="free" onclick="setAppMode('free')">Free Play</div></div>
+    <div class="mode-sw"><div data-m="pattern" onclick="setAppMode('pattern')">Pattern</div><div data-m="free" onclick="setAppMode('free')">Free</div><div data-m="music" onclick="setAppMode('music')">Music</div></div>
     <div class="settings-wrap">
       <div id="audioIcon" style="display:none">
         <svg class="audio-icon-svg active" id="iconWired" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" color="var(--text-dim)"><path d="M3 18v-6a9 9 0 0118 0v6"/><path d="M21 19a2 2 0 01-2 2h-1a2 2 0 01-2-2v-3a2 2 0 012-2h3v5zM3 19a2 2 0 002 2h1a2 2 0 002-2v-3a2 2 0 00-2-2H3v5z"/></svg>
@@ -427,7 +430,7 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 
 <!-- Free Play: live pocket analyzer (own screen, minimal) -->
 <div id="fpScreen">
-  <div class="fp-top"><h1>Free Play</h1><div class="mode-sw"><div data-m="pattern" onclick="setAppMode('pattern')">Pattern</div><div data-m="free" onclick="setAppMode('free')">Free Play</div></div></div>
+  <div class="fp-top"><h1 id="fpTitle">Free Play</h1><div class="mode-sw"><div data-m="pattern" onclick="setAppMode('pattern')">Pattern</div><div data-m="free" onclick="setAppMode('free')">Free</div><div data-m="music" onclick="setAppMode('music')">Music</div></div></div>
   <div class="fp-read">
     <div class="fp-label" id="fpLabel"></div>
     <div class="fp-ms" id="fpMs">&ndash;</div>
@@ -568,6 +571,9 @@ body { font-family:'DM Sans',sans-serif; background:var(--bg); color:var(--text)
 
     <div id="helpLatencyAnchor" style="color:var(--text);font-weight:600;margin:0 0 4px">Audio Mode &amp; Latency</div>
     <p style="margin:0 0 12px">The click is heard differently depending on your output. <b>Wired</b> (headphones/line-out) is near-zero latency. <b>Speaker</b> has added air travel time. <b>Bluetooth</b> adds 100&ndash;300&nbsp;ms codec delay. The app stores a separate calibration value for each mode, so switching output types works correctly. By default the app <b>auto-detects</b> the output (wired beats Bluetooth beats speaker) and only switches when it&rsquo;s certain. One case it cannot see: <b>wired headphones without a microphone</b> — pick Wired manually for those (tapping a mode turns auto-detect off; re-enable it in the audio panel).</p>
+
+    <div style="color:var(--text);font-weight:600;margin:0 0 4px">Music Mode</div>
+    <p style="margin:0 0 12px">Play along to any music, with no click. Listen in <b>headphones</b> so the mic hears only you. After a bar or two the app finds the tempo you&rsquo;re playing and shows how steady it is and how even your hits are. It compares you with <b>your own pulse</b>, because it can&rsquo;t hear the song. Showing half or double the tempo? Tap <b>&times;2</b> or <b>&frac12;</b>. With Bluetooth headphones it uses the built-in mic when it can, since their own mic makes music sound like a phone call. On iPhone, opening the mic may pause your music: press GO first, then start it again from Control Centre.</p>
 
     <div style="color:var(--text);font-weight:600;margin:0 0 4px">Calibration</div>
     <p style="margin:0 0 12px">Calibration measures the round-trip delay between the click playing and your mic hearing it, so hit timing is compared against what you <i>actually</i> heard, not what the app scheduled. Without calibration the <span style="text-decoration:underline;cursor:pointer;color:var(--accent)" onclick="closeSettings();startCalib()">Calibrate</span> hint appears under your results. Recalibrate whenever you change headphones, speakers, or room setup.</p>
@@ -1257,6 +1263,32 @@ async function ensureInit() {
   } catch(e) { alert('Mic access required: ' + e.message); return false; }
 }
 
+/* Voice processing (echo cancelling, noise suppression) is only for hearing past
+   our own click on a speaker. In Music mode it would eat drum hits and can turn
+   down the music that is playing in another app. */
+var micIsRaw = null, micAutoPicked = false;
+function micRaw() { return aMode !== 's' || appMode === 'music'; }
+// iOS: ask for a session that may share the sound with other apps
+function syncAudioSession() {
+  try { if (navigator.audioSession) navigator.audioSession.type = appMode === 'music' ? 'play-and-record' : 'auto'; } catch(e) {}
+}
+// Make the open mic match the current mode
+async function syncMic() {
+  if (!isInit) return;
+  var chosen = document.getElementById('micSel').value || undefined;
+  if (micIsRaw !== micRaw() || (micAutoPicked && appMode !== 'music')) {
+    if (micStream) { micStream.getTracks().forEach(function(t) { t.stop(); }); micStream = null; }
+    micAutoPicked = false;
+    await connectMic(chosen);
+  }
+  if (appMode !== 'music' || chosen) return;
+  // A Bluetooth headset's mic drops the music to phone-call quality: use the built-in one
+  var tr = micStream && micStream.getAudioTracks()[0];
+  if (!tr || classifyAudioLabel(tr.label) !== 'bt') return;
+  var own = (await navigator.mediaDevices.enumerateDevices()).filter(function(d) { return d.kind === 'audioinput' && d.label && classifyAudioLabel(d.label) === 's'; })[0];
+  if (own) { await connectMic(own.deviceId); micAutoPicked = true; }
+}
+
 async function connectMic(deviceId) {
   // If existing stream is still alive and same device, just reconnect the node
   if (micStream && !deviceId) {
@@ -1282,10 +1314,11 @@ async function connectMic(deviceId) {
     await new Promise(function(r) { setTimeout(r, 50); });
   }
   if (micSrcNode) { micSrcNode.disconnect(); micSrcNode = null; }
-  var spk = aMode === 's';
+  var spk = !micRaw();
   var constraints = { audio: { echoCancellation: spk, noiseSuppression: spk, autoGainControl:false } };
   if (deviceId) constraints.audio.deviceId = { exact: deviceId };
   micStream = await navigator.mediaDevices.getUserMedia(constraints);
+  micIsRaw = !spk;
   micSrcNode = audioCtx.createMediaStreamSource(micStream);
   if (!analyser) {
     analyser = audioCtx.createAnalyser();
@@ -2311,7 +2344,7 @@ function bpmDrag(el, o) {
   }
   el.classList.add('bpm-drag');
   el.addEventListener('pointerdown', function(e) {
-    if (id !== null || _bpmEditing || e.button > 0) return;
+    if (id !== null || _bpmEditing || e.button > 0 || (o.off && o.off())) return;
     id = e.pointerId; y0 = y = e.clientY; t = t0 = e.timeStamp; val = bpm; moved = false;
     try { el.setPointerCapture(id); } catch (err) {}
     el.classList.add('drag');
@@ -3416,14 +3449,19 @@ function isCalibrated() {
 
 async function handleGo() {
   if (isPlaying || fp.running) return;
+  syncAudioSession();
   if (!(await ensureInit())) return;
+  try { await syncMic(); } catch(e) { alert('Mic access required: ' + e.message); return; }
+  // Music mode plays no click and compares you with your own pulse: no latency to calibrate
+  if (appMode === 'music') { startForMode(); return; }
   // Re-check the output route right before starting so the session runs with
   // the correct latency profile (enumerateDevices is a few ms).
   await applyAutoRoute();
   if (!isCalibrated()) { pendingGo = true; startCalib(); return; }
   startForMode();
 }
-function startForMode() { if (appMode === 'free') fpStart(); else startMetro(); }
+function startForMode() { if (fpMode()) fpStart(); else startMetro(); }
+function fpMode() { return appMode === 'free' || appMode === 'music'; } // share a screen, lanes and kit
 function handleStop() {
   if (fp.running) { fpStop(); return; }
   if (!isPlaying) return;
@@ -3464,13 +3502,19 @@ function setAppMode(m) {
   document.body.dataset.mode = m;
   localStorage.setItem('tt_mode', m);
   document.querySelectorAll('.mode-sw div').forEach(function(d) { d.classList.toggle('on', d.dataset.m === m); });
-  document.getElementById('fpScreen').classList.toggle('show', m === 'free');
-  document.getElementById('btnMetro').style.display = m === 'free' ? 'none' : '';
-  if (m === 'free') { fpRenderFocus(); fpSizeChart(); fpDraw(); }
+  document.getElementById('fpScreen').classList.toggle('show', fpMode());
+  document.getElementById('btnMetro').style.display = fpMode() ? 'none' : '';
+  if (!fpMode()) return;
+  document.getElementById('fpTitle').textContent = m === 'music' ? 'Music' : 'Free Play';
+  document.getElementById('fpBpmDown').textContent = m === 'music' ? '\u00bd' : '\u2212';
+  document.getElementById('fpBpmUp').textContent = m === 'music' ? '\u00d72' : '+';
+  if ((m === 'music') !== !!fp.mus) { fp.stats = null; fp.mus = null; fp.last = {}; } // a result belongs to the mode it was played in
+  fp.focus = localStorage.getItem('tt_fpFocus') || 'all';
+  fpRenderFocus(); fpSizeChart(); fpReadout(); fpDraw();
 }
 
 function fpSyncUI() {
-  document.getElementById('fpBpm').textContent = bpm;
+  document.getElementById('fpBpm').textContent = appMode !== 'music' ? bpm : fp.mus && fp.mus.lock ? Math.round(musBpm(fp.mus)) : '\u2013';
   document.querySelectorAll('#fpScreen .fp-chip[data-g]').forEach(function(c) {
     c.classList.toggle('on', parseInt(c.dataset.g) === fp.grid);
   });
@@ -3526,6 +3570,7 @@ async function fpStart() {
   fp.nextClick = fp.t0; fp.clickIdx = 0;
   fp.det = makeHitDetector(); fp.hits = []; fp.stats = fpNewStats(); fp.last = {}; fp.tr = null; fp.pendFp = [];
   clickBlank = [];
+  fp.mus = appMode === 'music' ? musNew() : null; fp.micLost = false;
   fp.running = true;
   if (masterGain) { masterGain.gain.cancelScheduledValues(0); masterGain.gain.setValueAtTime(1, audioCtx.currentTime); }
   if ('wakeLock' in navigator) navigator.wakeLock.request('screen').then(function(l) {
@@ -3535,7 +3580,7 @@ async function fpStart() {
   document.getElementById('btnStop').style.display = '';
   fpReadout(); fpDraw();
 
-  fp.sched = setInterval(function() {
+  if (!fp.mus) fp.sched = setInterval(function() {
     if (!fp.running) return;
     var now = audioCtx.currentTime;
     // After a throttled/background stretch, skip missed clicks instead of bursting them
@@ -3550,11 +3595,12 @@ async function fpStart() {
     }
   }, SI);
 
-  fp.poll = setInterval(function() {
+  fp.poll = fpTicker(function() {
     try {
       if (!fp.running || !analyser) return;
-      if (audioCtx.state === 'suspended') { audioCtx.resume().catch(function() {}); return; }
-      var now = audioCtx.currentTime, stepMs = fp.step * 1000;
+      if (fp.mus) musCheckMic();
+      if (audioCtx.state !== 'running') { audioCtx.resume().catch(function() {}); return; }
+      var now = audioCtx.currentTime, stepMs = fp.mus ? 100 : fp.step * 1000;
       if (clickBlank.length > 64) clickBlank = clickBlank.filter(function(t) { return t > now - 0.2; });
       var lockout = Math.max(MR, Math.min(50, stepMs * 0.5));
       var hold = Math.max(MR + 10, Math.min(ML, stepMs * 0.8));
@@ -3570,14 +3616,26 @@ async function fpStart() {
         if (changed) { fpReadout(); fpDraw(); }
       }
     } catch(e) {}
-  }, 4);
+  });
+}
 
+// Every 4ms. With no click playing, browsers slow down the timers of a page that
+// is covered by another window (Spotify's, say) to one a second; a worker's aren't.
+function fpTicker(fn) {
+  if (fp.mus) try {
+    var url = URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},4)'], { type: 'text/javascript' }));
+    var w = new Worker(url); URL.revokeObjectURL(url);
+    w.onmessage = fn;
+    return { stop: function() { w.terminate(); } };
+  } catch(e) {}
+  var id = setInterval(fn, 4);
+  return { stop: function() { clearInterval(id); } };
 }
 
 function fpStop() {
   fp.running = false;
   if (fp.sched) { clearInterval(fp.sched); fp.sched = null; }
-  if (fp.poll) { clearInterval(fp.poll); fp.poll = null; }
+  if (fp.poll) { fp.poll.stop(); fp.poll = null; }
   if (masterGain) masterGain.gain.setValueAtTime(0, audioCtx.currentTime); // silence queued clicks
   clickBlank = [];
   if (wakeLock) { wakeLock.release(); wakeLock = null; }
@@ -3620,6 +3678,300 @@ function fpTrack(comp, kFixed) {
 }
 
 function fpTracking() { return fp.cm.id === 'off' && fp.tr && fp.tr.ks.length >= 4; }
+
+/* ═══════════════════════════════════════════
+   MUSIC MODE — the tempo comes from your hits
+   ═══════════════════════════════════════════
+   No click and no count-in: the player follows a song only they can hear.
+   musFind looks for a regular grid in the recent hits; once it's clear, musHit
+   follows that grid as a straight line through the last ~8 beats, and each new
+   hit is measured against where that line said it would land. */
+var MUS_BEATS = 8;        // beats of history behind "your pulse"
+var MUS_PAUSE = 4;        // seconds of silence after which the tempo is looked for afresh
+var MUS_SETTLE = 32;      // beats during which the beat level (half/double time) may still be revised
+var MUS_TRI = 0.5;        // triplets are rarer than straight notes: they need this much more evidence
+var MUS_STRAY = 0.3;      // further than this share of a grid step from the grid = not on the grid
+
+function musNew() {
+  return { buf: [], lock: null, segs: [], miss: [] };
+}
+
+// Largest regular step that explains the hits, or null while it could be chance.
+// h: [{ t, lab }] → { step, a, n, r }
+function musFind(h) {
+  var n = h.length;
+  if (n < 8) return null;
+  var t0 = h[0].t, T = h[n - 1].t - t0;
+  if (T < 2) return null;
+  // Coherence of the hits with every candidate step (1.05 s down to 80 ms), fine
+  // enough that the last hit can't slip out of phase. Evenly spaced in frequency,
+  // so each hit's phase just turns by a constant from one candidate to the next.
+  var f0 = 1 / 1.05, df = 0.1 / T, m = Math.ceil((1 / 0.08 - f0) / df), trials = m * 0.1;
+  var cs = new Float64Array(m), sn = new Float64Array(m), all = [];
+  for (var i = 0; i < n; i++) {
+    var p = 2 * Math.PI * f0 * (h[i].t - t0), d = 2 * Math.PI * df * (h[i].t - t0);
+    var c = Math.cos(p), q = Math.sin(p), cd = Math.cos(d), sd = Math.sin(d);
+    for (var j = 0; j < m; j++) { cs[j] += c; sn[j] += q; var c2 = c * cd - q * sd; q = c * sd + q * cd; c = c2; }
+  }
+  for (var g = m - 1; g >= 0; g--) all.push({ s: 1 / (f0 + g * df), r: Math.sqrt(cs[g] * cs[g] + sn[g] * sn[g]) / n, ph: Math.atan2(sn[g], cs[g]) });
+  var need = Math.log(trials * 50); // n·r² above this: < 2% chance that random hits look this regular
+  var peaks = all.filter(function(f, i) {
+    return f.r > 0.75 && n * f.r * f.r > need && (!i || f.r >= all[i - 1].r) && (i === all.length - 1 || f.r >= all[i + 1].r);
+  });
+  if (!peaks.length) return null;
+  // Scatter around each grid in seconds. Half the true step fits just as well,
+  // twice the true step doesn't: take the largest that is about as good as the best.
+  peaks.forEach(function(f) { f.sd = f.s / (2 * Math.PI) * Math.sqrt(Math.max(0, -2 * Math.log(f.r))); });
+  var bestSd = Math.min.apply(null, peaks.map(function(f) { return f.sd; }));
+  var ok = peaks.filter(function(f) { return f.sd <= Math.max(0.006, bestSd * 1.6); });
+  var f = ok[ok.length - 1];
+  var a = t0 + f.ph / (2 * Math.PI) * f.s, b = f.s;
+  // Refine with a least-squares line, strays left out
+  for (var it = 0; it < 2; it++) {
+    var l = musLine(h.map(function(x) { return { k: Math.round((x.t - a) / b), t: x.t }; })
+                     .filter(function(x) { return Math.abs(x.t - a - b * x.k) < MUS_STRAY * b; }));
+    if (l) { a = l.a; b = l.b; }
+  }
+  return { step: b, a: a, n: n, r: f.r };
+}
+
+function musLine(p) {
+  var n = p.length, mk = 0, mt = 0, sxy = 0, sxx = 0;
+  if (n < 3) return null;
+  p.forEach(function(x) { mk += x.k; mt += x.t; }); mk /= n; mt /= n;
+  p.forEach(function(x) { sxy += (x.k - mk) * (x.t - mt); sxx += (x.k - mk) * (x.k - mk); });
+  if (!sxx) return null;
+  var b = sxy / sxx, a = mt - b * mk, ss = 0;
+  p.forEach(function(x) { var d = x.t - a - b * x.k; ss += d * d; });
+  return { a: a, b: b, se: Math.sqrt(ss / Math.max(1, n - 2) / sxx) }; // se = uncertainty of the step
+}
+
+// How many steps make a beat: patterns repeat on the beat (snares every other
+// beat), and most music sits around 70–160 BPM
+function musBeat(h, g) {
+  var ks = h.map(function(x) { return Math.round((x.t - g.a) / g.step); }), k0 = ks[0], K = ks[ks.length - 1] - k0 + 1;
+  function vec(lab) { // loudness per step: accents mark the beat even when every step is played
+    var v = new Array(K).fill(0), c = 0;
+    h.forEach(function(x, i) { if (!lab || (x.lab && x.lab.indexOf(lab) >= 0)) { if (!v[ks[i] - k0]) c++; v[ks[i] - k0] = lab ? 1 : (x.w || 1); } });
+    return c >= 2 ? v : null;
+  }
+  function rep(v, L) { // how well the pattern repeats after L steps: 1 = exactly, 0 = chance
+    if (!v || K - L < 4) return 0;
+    var m = v.reduce(function(s, x) { return s + x; }, 0) / K, c = 0, d = 0;
+    for (var i = 0; i + L < K; i++) c += (v[i] - m) * (v[i + L] - m);
+    for (var j = 0; j < K; j++) d += (v[j] - m) * (v[j] - m);
+    var r = d > 1e-9 ? c / d * K / (K - L) : 0, chance = 1.5 / Math.sqrt(K - L);
+    return r > 0 ? Math.max(0, r - chance) : Math.min(0, r + chance); // short patterns match by luck
+  }
+  var any = vec(), sn = vec('snare'), kk = vec('kick'), best = null;
+  [1, 2, 3, 4, 6].forEach(function(m) {
+    var bpmC = 60 / (g.step * m), z = Math.log(bpmC / 108) / 0.42;
+    if (bpmC < 45 || bpmC > 210) return;
+    var sc = -0.5 * z * z - (m === 3 ? MUS_TRI : m === 6 ? 2 * MUS_TRI : 0) + 0.8 * rep(any, m) + 0.8 * rep(any, 2 * m) + 1.2 * (rep(sn, 2 * m) - Math.max(0, rep(sn, m))) + 0.6 * rep(kk, 2 * m); // snare: every other beat, not every beat
+    if (!best || sc > best.sc) best = { sc: sc, m: m };
+  });
+  return best ? best.m : 1;
+}
+
+// One hit. Returns { off } in ms against your own pulse (null while the tempo is unknown)
+function musHit(m, t, w) {
+  var x = { t: t, lab: null, w: w || 1 }, L = m.lock;
+  var last = m.buf.length ? m.buf[m.buf.length - 1].t : -1e9;
+  if (t - last > MUS_PAUSE) { m.buf = []; m.lock = L = null; }
+  m.buf.push(x);
+  if (L) {
+    var k = Math.round((t - L.a) / L.b), off = t - L.a - L.b * k, stray = Math.abs(off) > MUS_STRAY * L.b;
+    m.miss.push(stray ? 1 : 0); if (m.miss.length > 12) m.miss.shift();
+    if (m.miss.reduce(function(s, v) { return s + v; }, 0) >= 6) { // no longer fits: another song, or another feel
+      m.lock = null; m.buf = m.buf.slice(-10);
+      return { off: null, hit: x };
+    }
+    if (!stray) {
+      L.p.push({ k: k, t: t });
+      while (L.p.length > 6 && L.p[0].k < k - MUS_BEATS * L.sub) L.p.shift();
+      var l = L.p.length >= 6 ? musLine(L.p) : null;
+      if (l) { L.a = l.a; L.b = l.b; L.se = l.se; }
+      musLog(m, t, k);
+    }
+    m.buf = m.buf.slice(-96);
+    musSettle(m);
+    return { off: stray ? null : off * 1000, stray: stray, hit: x };
+  }
+  while (m.buf.length > 12 && t - m.buf[0].t > 10) m.buf.shift();
+  if (m.buf.length > 64) m.buf.shift();
+  var g = musFind(m.buf);
+  if (g) musLock(m, g);
+  return { off: null, hit: x };
+}
+
+function musLock(m, g) {
+  var per = musBeat(m.buf, g), beat = g.step * per, prev = m.segs[m.segs.length - 1], same = false;
+  // Same tempo as before the pause: same song — keep its beat level (½ / ×2 included)
+  if (prev && prev.log.length) {
+    var ref = 60 / musRef(prev);
+    [1, 0.5, 2].forEach(function(f) { if (!same && Math.abs(beat * f / ref - 1) < 0.03) { per *= f; same = true; } });
+  }
+  if (!same) m.segs.push({ log: [], beats: 0, user: false });
+  m.miss = [];
+  musGrid(m, g.a, g.step, per);
+}
+// Follow the grid with `per` steps to the beat, at 16ths or triplets, so a fill doesn't fall off it
+function musGrid(m, a, step, per) {
+  var beat = step * per, seg = m.segs[m.segs.length - 1];
+  var trip = Math.abs(per / 3 - Math.round(per / 3)) < 0.05, sub = trip ? 3 : 4;
+  while (beat / sub < 0.075 && sub % 2 === 0) sub /= 2;
+  var b = beat / sub, p = [];
+  // a may sit on any step; the finer grid contains all of them
+  m.buf.forEach(function(x) { var k = Math.round((x.t - a) / b); if (Math.abs(x.t - a - b * k) < MUS_STRAY * b) p.push({ k: k, t: x.t }); });
+  var kl = p.length ? p[p.length - 1].k : 0, rec = p.filter(function(q) { return q.k >= kl - MUS_BEATS * sub; });
+  if (rec.length >= 6) p = rec;
+  var l = musLine(p) || { a: a, b: b, se: 0 };
+  m.lock = { a: l.a, b: l.b, se: l.se, sub: sub, step: step, per: per, p: p };
+  seg.bt = null;
+  musLog(m, m.buf[m.buf.length - 1].t, kl);
+}
+// Half time, double time, triplets or 16ths? Early on that's a guess: revise it as more is heard
+function musSettle(m) {
+  var L = m.lock, seg = m.segs[m.segs.length - 1];
+  if (!L || seg.user || seg.beats > MUS_SETTLE || seg.beats === seg.chk) return;
+  seg.chk = seg.beats;
+  var step = L.b * L.sub / L.per, per = musBeat(m.buf, { a: L.a, step: step });
+  if (per !== L.per) musRescale(m, per);
+}
+function musRescale(m, per) {
+  var L = m.lock, seg = m.segs[m.segs.length - 1], f = L.per / per;
+  seg.log.forEach(function(p) { p.bpm *= f; });
+  musGrid(m, L.a, L.b * L.sub / L.per, per);
+}
+// The ½ and ×2 buttons
+function musScale(m, f) {
+  if (!m.lock) return;
+  var bpmN = musBpm(m) * f;
+  if (bpmN < 30 || bpmN > 320) return;
+  m.segs[m.segs.length - 1].user = true;
+  musRescale(m, m.lock.per / f);
+}
+
+function musBpm(m) { return 60 / (m.lock.b * m.lock.sub); }
+// Tempo over time, one point per beat
+function musLog(m, t, k) {
+  var seg = m.segs[m.segs.length - 1], bt = Math.floor(k / m.lock.sub);
+  if (seg.log.length && seg.bt === bt) return;
+  seg.bt = bt; seg.beats++; seg.log.push({ t: t, bpm: musBpm(m) });
+}
+function musRef(seg) { // the song's tempo as you've been playing it
+  var s = seg.log.map(function(p) { return p.bpm; }).sort(function(a, b) { return a - b; });
+  return s[Math.floor(s.length / 2)];
+}
+// Now against the song so far: ms per 4 beats (negative = faster) and its uncertainty
+function musDrift(m) {
+  var L = m.lock, ref = 60 / musRef(m.segs[m.segs.length - 1]);
+  return { ms: (L.b * L.sub - ref) * 4000, se: L.se * L.sub * 4000 };
+}
+
+/* ── Music mode on screen ── */
+var MUS_STRIP = 48;       // px, the tempo strip above the lanes
+function musPlayed(t) {
+  var r = musHit(fp.mus, t, fp.det.peakL);
+  if (r.off !== null) fpAdd('all', r.off, false);
+  if (kitModel) fp.pendFp.push({ on: t, h: { t: t, off: r.off, silent: false, bb: false, mus: r.hit } });
+  fpReadout(); fpDraw();
+}
+// Another app can take the mic (iPhone): say so instead of sitting there deaf
+function musCheckMic() {
+  var tr = micStream && micStream.getAudioTracks()[0];
+  var lost = !tr || tr.muted || tr.readyState === 'ended' || audioCtx.state !== 'running';
+  if (lost !== fp.micLost) { fp.micLost = lost; fpReadout(); }
+}
+function musIOS() { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1); }
+
+// The whole session: tempo of the longest song, how it moved
+function musResult(m) {
+  var songs = m.segs.filter(function(g) { return g.log.length >= 12; });
+  if (!songs.length) return null;
+  var g = songs.reduce(function(a, b) { return b.log.length > a.log.length ? b : a; });
+  function med(a) { a = a.slice().sort(function(p, q) { return p - q; }); return a[Math.floor(a.length / 2)]; }
+  var v = g.log.map(function(p) { return p.bpm; }), s = v.slice().sort(function(p, q) { return p - q; }), n = v.length, q = Math.max(4, Math.floor(n / 4));
+  var bar = function(b) { return 240000 / b; }, from = med(v.slice(0, q)), to = med(v.slice(-q));
+  var lo = s[Math.floor(n * 0.05)], hi = s[Math.min(n - 1, Math.floor(n * 0.95))];
+  return { bpm: med(v), lo: lo, hi: hi, from: from, to: to, songs: songs.length,
+           change: bar(to) - bar(from), spread: (bar(lo) - bar(hi)) / 2 }; // ms per bar
+}
+
+// Big number = your tempo. Returns false when a single drum is in focus: its own
+// timing against your pulse is then the headline, as in Free Play.
+function musReadout(ms, sub, setV) {
+  var m = fp.mus, all = fp.stats && fp.stats.all;
+  fpSyncUI();
+  function even(offs) { return offs.length >= 8 ? 'evenness \u03C3 ' + Math.round(fpCore(offs).sd) + ' ms' : ''; }
+  function range(a, b) { return a.toFixed(1) === b.toFixed(1) ? '' : a.toFixed(1) + '\u2013' + b.toFixed(1) + ' BPM'; }
+  function line(parts) { sub.textContent = parts.filter(Boolean).join(' \u00b7 '); }
+  if (fp.running) {
+    if (fp.micLost) {
+      ms.innerHTML = '&ndash;'; setV('var(--red)', 'Can\u2019t hear the mic');
+      line([musIOS() ? 'your iPhone gave the sound to the other app' : 'another app may be using it']);
+      return true;
+    }
+    if (!m.lock) {
+      ms.innerHTML = '&ndash;'; setV('', m.segs.length ? 'Finding your tempo\u2026' : 'Listening\u2026 play along');
+      line([!m.segs.length && musIOS() ? 'music stopped? start it from Control Centre' : '']);
+      return true;
+    }
+    if (fp.focus !== 'all') return false;
+    var g = m.segs[m.segs.length - 1];
+    ms.innerHTML = musBpm(m).toFixed(1) + '<small>BPM</small>';
+    if (g.beats < 12) { setV('', 'Got your tempo, keep going'); line([even(all.offs.slice(-24))]); return true; }
+    var d = musDrift(m), v = g.log.map(function(p) { return p.bpm; });
+    // Only call it when it's more than the measurement can wobble by itself
+    if (Math.abs(d.ms) <= Math.max(tolMs, 3 * d.se)) setV('var(--green)', 'Steady');
+    else if (d.ms < 0) setV('var(--red)', 'Speeding up');
+    else setV('var(--blue)', 'Slowing down');
+    line([even(all.offs.slice(-24)), range(Math.min.apply(null, v), Math.max.apply(null, v))]);
+    return true;
+  }
+  if (!m) { ms.innerHTML = '&ndash;'; setV('', 'Press GO and play along'); line(['music in headphones, no click']); return true; }
+  var r = musResult(m);
+  if (r && fp.focus !== 'all') return false;
+  document.getElementById('fpLabel').textContent = 'Session result';
+  if (!r) { ms.innerHTML = '&ndash;'; setV('', 'Too short to judge'); line(['play at least a few bars']); return true; }
+  ms.innerHTML = r.bpm.toFixed(1) + '<small>BPM</small>';
+  if (Math.abs(r.change) > tolMs) setV(r.change < 0 ? 'var(--red)' : 'var(--blue)', (r.change < 0 ? 'Sped up by ' : 'Slowed down by ') + Math.abs(r.to - r.from).toFixed(1) + ' BPM');
+  else if (r.spread > tolMs * 1.5) setV('var(--blue)', 'Tempo wandered');
+  else setV('var(--green)', 'Steady');
+  line([even(all.offs), range(r.lo, r.hi), all.n + ' hits', r.songs > 1 ? r.songs + ' songs' : '']);
+  return true;
+}
+
+// Tempo over time against the song's usual tempo (centre line): up = faster.
+// Live: the last minute. After STOP: the whole session.
+function musDraw(x, W, H, dpr) {
+  var pad = 10 * dpr, x0 = 46 * dpr + pad, x1 = W - pad, mid = H / 2, m = fp.mus;
+  x.textBaseline = 'middle'; x.textAlign = 'left';
+  x.font = '600 ' + (11 * dpr) + 'px "DM Sans", sans-serif';
+  x.fillStyle = 'rgba(232,232,236,0.85)'; x.fillText('Tempo', pad, mid - 5 * dpr);
+  x.fillStyle = 'rgba(232,232,236,0.08)'; x.fillRect(0, H - dpr, W, dpr);
+  x.fillStyle = 'rgba(232,232,236,0.30)'; x.fillRect(x0, mid - 0.5 * dpr, x1 - x0, dpr);
+  var pts = [];
+  (m ? m.segs : []).forEach(function(g, gi) { var ref = g.log.length ? musRef(g) : 0; g.log.forEach(function(p) { pts.push({ t: p.t, d: p.bpm / ref - 1, ref: ref, g: gi }); }); });
+  if (!pts.length) return;
+  var tEnd = pts[pts.length - 1].t, t0 = pts[0].t;
+  if (fp.running) { t0 = Math.max(t0, tEnd - 60); pts = pts.filter(function(p) { return p.t >= t0; }); }
+  var ref = pts[pts.length - 1].ref, span = Math.max(8, tEnd - t0), top = 0;
+  pts.forEach(function(p) { top = Math.max(top, Math.abs(p.d)); });
+  var r = Math.max(0.02, Math.min(0.15, top * 1.1)), tol = tolMs * ref / 240000; // tolerance per bar, as a share of the tempo
+  function Y(d) { return mid - Math.max(-1, Math.min(1, d / r)) * (H / 2 - 4 * dpr); }
+  x.fillStyle = 'rgba(34,197,94,0.10)'; x.fillRect(x0, Y(tol), x1 - x0, Y(-tol) - Y(tol));
+  x.lineWidth = 2 * dpr; x.lineCap = 'round';
+  for (var i = 1; i < pts.length; i++) {
+    var a = pts[i - 1], b = pts[i];
+    if (a.g !== b.g || b.t - a.t > MUS_PAUSE) continue;
+    x.strokeStyle = 'rgba(' + (Math.abs(b.d) <= tol ? '34,197,94' : b.d > 0 ? '239,68,68' : '59,130,246') + ',0.95)';
+    x.beginPath(); x.moveTo(x0 + (a.t - t0) / span * (x1 - x0), Y(a.d)); x.lineTo(x0 + (b.t - t0) / span * (x1 - x0), Y(b.d)); x.stroke();
+  }
+  // Scale: how far the top and bottom of the strip are from the centre
+  x.font = (8 * dpr) + 'px "JetBrains Mono", monospace';
+  x.fillStyle = 'rgba(232,232,236,0.5)'; x.fillText('\u00b1' + (r * ref).toFixed(r * ref < 10 ? 1 : 0) + ' BPM', pad, mid + 8 * dpr);
+}
 
 /* ═══════════════════════════════════════════
    KIT FINGERPRINTS — tell the drums apart
@@ -4112,6 +4464,7 @@ function kitRemove(c) {
 
 async function kitLearn(list) {
   if (!list.length || !(await ensureInit())) return;
+  try { await syncMic(); } catch(e) {}
   kit.queue = list.slice(); kit.qi = 0;
   document.getElementById('kitListV').style.display = 'none';
   document.getElementById('kitLearnV').style.display = '';
@@ -4232,6 +4585,7 @@ function fpSetFocus(f) {
 }
 
 function fpHit(t) {
+  if (fp.mus) { musPlayed(t); return; }
   var comp = t + latMs / 1000; // same latency compensation as Pattern mode
   if (comp < fp.t0 - fp.step / 2) return; // before the grid starts
   var k = Math.round((comp - fp.t0) / fp.step);
@@ -4256,6 +4610,7 @@ function fpHit(t) {
 function fpClassified(h, on, bufTime) {
   var r = kitClassify(kitCapture(on, bufTime));
   if (!r) return;
+  if (h.mus) { h.mus.lab = r.labels; if (h.off === null) return; } // helps find the beat; no pulse to compare with yet
   // Every recognised drum is timed in its own band — also when it was the only
   // one recognised: a soft hi-hat under a snare can go unrecognised yet still
   // start the shared onset, which then gave the snare the hat's timing.
@@ -4274,7 +4629,7 @@ function fpFocusList() {
   var sh = kitShown(), f = ['all'];
   ['kick', 'snare', 'hat', 'ride'].forEach(function(c) { if (sh.indexOf(c) >= 0) f.push(c); });
   if (sh.some(isTom)) f.push('toms');
-  if (sh.indexOf('snare') >= 0) f.push('backbeat');
+  if (sh.indexOf('snare') >= 0 && appMode !== 'music') f.push('backbeat'); // Music mode can't know where beat 1 is
   return f;
 }
 function fpRenderFocus() {
@@ -4290,7 +4645,7 @@ function fpRenderFocus() {
 // The chart grows with the number of lanes, as far as the screen allows
 function fpLayout() {
   var n = Math.max(3, kitShown().length);
-  document.querySelector('.fp-chart-wrap').style.height = Math.round(Math.max(150, Math.min(n * 42, window.innerHeight - 590))) + 'px';
+  document.querySelector('.fp-chart-wrap').style.height = Math.round(Math.max(150, Math.min(n * 42, window.innerHeight - 590)) + (appMode !== 'music' ? 0 : window.innerHeight <= 720 ? MUS_STRIP - 26 : MUS_STRIP)) + 'px'; // short screens: slightly thinner lanes
 }
 
 function fpReadout() {
@@ -4299,6 +4654,7 @@ function fpReadout() {
   document.getElementById('fpLabel').textContent = (!fp.running && a && a.n) ? 'Session result' : '';
   function setV(col, text) { ms.style.color = col; vd.textContent = text; vd.style.color = col; }
   function sg(v) { v = Math.round(v); return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v); }
+  if (appMode === 'music' && musReadout(ms, sub, setV)) return;
   if (!a || !a.n) {
     var what = { kick: 'the kick', snare: 'the snare', hat: 'the hi-hat', ride: 'the ride', toms: 'the toms', backbeat: 'the backbeat' }[fp.focus];
     ms.innerHTML = '&ndash;'; setV('', fp.running ? (what ? 'Listening for ' + what + '\u2026' : 'Listening\u2026') : 'Press GO and start playing');
@@ -4334,7 +4690,7 @@ function fpReadout() {
     sub.textContent = 'with click ' + (a.wN ? sg(a.wS / a.wN) : '\u2013') + ' ms \u00b7 in the gap ' + sg(a.gS / a.gN) + ' ms \u00b7 ' + onT + '% on time';
   } else {
     var all = fp.running ? fpCore(a.offs.slice(-FP_LIVE_N)) : cs; // live σ = the live curve's width
-    sub.textContent = (fp.running ? '' : 'session \u00b7 ') + onT + '% on time \u00b7 \u03C3 ' + Math.round(all.sd) + ' ms \u00b7 ' + a.n + ' hits' +
+    sub.textContent = (fp.mus ? 'vs your pulse \u00b7 ' : fp.running ? '' : 'session \u00b7 ') + onT + '% on time \u00b7 \u03C3 ' + Math.round(all.sd) + ' ms \u00b7 ' + a.n + ' hits' +
       (all.out ? ' (' + all.out + ' stray' + (all.out > 1 ? 's' : '') + ')' : '');
   }
 }
@@ -4361,9 +4717,14 @@ function fpSizeChart() {
 var FP_LIVE_N = 12;
 function fpDraw() {
   var c = document.getElementById('fpChart');
-  if (!c || appMode !== 'free') return;
+  if (!c || !fpMode()) return;
   var x = c.getContext('2d'), W = c.width, H = c.height, dpr = window.devicePixelRatio || 1;
+  x.setTransform(1, 0, 0, 1, 0, 0);
   x.clearRect(0, 0, W, H);
+  if (appMode === 'music') { // tempo over time on top, the lanes below it
+    musDraw(x, W, MUS_STRIP * dpr, dpr);
+    x.translate(0, MUS_STRIP * dpr); H -= MUS_STRIP * dpr;
+  }
   var shown = kitShown();
   var lanes = shown.length ? shown.map(function(k) { return [k, KIT_SHORT[k]]; })
                            : [['hat', 'Hat', true], ['all', 'All'], ['kick', 'Kick', true]]; // [category, label, placeholder]
@@ -5660,20 +6021,24 @@ function checkForUpdate() {
   kitLoad();
   fp.focus = localStorage.getItem('tt_fpFocus') || 'all';
   fpRenderFocus(); // falls back to All if that lane isn't shown
-  bpmDrag(document.getElementById('fpBpmBox'), { set: fpSetBpm });
+  bpmDrag(document.getElementById('fpBpmBox'), { set: fpSetBpm, off: function() { return appMode === 'music'; } });
   // Tempo buttons: tap = ±1, hold = repeat
   [['fpBpmDown', -1], ['fpBpmUp', 1]].forEach(function(b) {
     var el = document.getElementById(b[0]), tmr = null, rep = null;
     function stop() { clearTimeout(tmr); clearInterval(rep); tmr = rep = null; }
     el.addEventListener('pointerdown', function(e) {
       e.preventDefault();
+      if (appMode === 'music') { // half / double time
+        if (fp.mus) { musScale(fp.mus, b[1] > 0 ? 2 : 0.5); fpReadout(); fpDraw(); }
+        return;
+      }
       fpSetBpm(bpm + b[1]);
       tmr = setTimeout(function() { rep = setInterval(function() { fpSetBpm(bpm + b[1]); }, 70); }, 400);
     });
     ['pointerup', 'pointercancel', 'pointerleave'].forEach(function(ev) { el.addEventListener(ev, stop); });
   });
-  window.addEventListener('resize', function() { if (appMode === 'free') { fpLayout(); fpSizeChart(); fpDraw(); } });
-  setAppMode(localStorage.getItem('tt_mode') === 'free' ? 'free' : 'pattern');
+  window.addEventListener('resize', function() { if (fpMode()) { fpLayout(); fpSizeChart(); fpDraw(); } });
+  setAppMode(['free', 'music'].indexOf(localStorage.getItem('tt_mode')) >= 0 ? localStorage.getItem('tt_mode') : 'pattern');
   document.getElementById('buildLbl').textContent = BUILD;
   checkForUpdate();
   setGridSub(gridSub, true);
